@@ -1,0 +1,127 @@
+# Changelog
+
+## [2.3.0.post13] — 2026-07-21
+
+### P0 Execution Identity + Permission Safety (post13)
+
+- **cancel_request race fixed**: Uses `get()` not `pop()` — context stays registered until scan completion
+- **unregister identity-check**: `unregister_request(id, expected)` only removes if context matches — prevents cross-scan registry corruption
+- **Standalone false clean**: `scan_security`/`find_dead_code` check `inventory.truncated`/`errors` — never report `risk=LOW` when nothing was read
+- **quick_health permission-safe**: Catches `PermissionError`, returns structured `PERMISSION_DENIED`/`INVENTORY_INCOMPLETE`
+- **health.calculate permission-safe**: All file checks wrapped in `try/except (PermissionError, OSError)`
+- **Lightweight failure reports**: Late timeout/cancel only generates minimal JSON, deletes stale heavy reports
+- **Docs**: CHANGELOG post13, LLM_CONTEXT, `__init__` docstring updated
+
+## [2.3.0.post12] — 2026-07-21
+
+### P0 Execution Control + Semantic Fixes (post12)
+
+- **Final renderer deadline**: Post-SARIF checkpoint catches deadline/cancellation after the last report renderer
+- **Git cancellable**: `git_churn.analyze` now receives `ScanContext` and uses `Popen`/`poll` for cooperative cancellation
+- **cleanup() implemented**: Cancels all active registered requests on plugin unload/shutdown
+- **Package import normalization**: `from pkg import sub` produces ONE edge (submodule preferred, no false self-cycle)
+- **Health scoring**: Skipped dimensions use `score=None`; normalized scoring; PROVISIONAL grade when coverage < 75%
+- **Java semicolon**: Trailing `;` stripped from Java/C# import identifiers
+- **Request-ID collision**: `register_request` returns `False` for duplicate IDs instead of silently overwriting
+- **Docs**: LLM_CONTEXT → post11, SECURITY table fixed, CHANGELOG claims qualified
+
+## [2.3.0.post11] — 2026-07-21
+
+### P0 Execution Lifecycle Fixes (post11)
+
+- **Report lifecycle**: Per-renderer checkpoints — deadline/cancellation enforced between JSON, Markdown, terminal, and SARIF generation
+- **Exception → metadata sync**: `except` branches now update `scan_metadata` atomically — `analysis_complete` is always consistent with `status`
+- **Policy validation**: Non-mapping policy values (list, string, int) caught before `ScanPolicy(**kwargs)` — returns `INVALID_POLICY` instead of `TypeError`
+- **Partial results preserved**: Failure branch now includes all successfully completed module data (security, dead_code, complexity, deps, git)
+- **Import deduplication**: Single `import os` produces exactly 1 finding (was 2 due to `import_direct` + `import_direct_multi` double-match)
+- **Package submodule resolution**: `from pkg import sub` keeps submodule self-edge to prevent false orphan status
+- **Plugin fallback version**: `post9` → `post11` across all fallback paths (wrapper, plugin, pyproject)
+- **SARIF fallback**: Uses actual package version via `importlib.metadata` instead of hardcoded `2.3.0`
+- **Docs**: SECURITY.md (2.3.x), LLM_CONTEXT (.json not .yaml), wrapper docstring (removed "zero external deps" claim)
+
+## [2.3.0.post10] — 2026-07-21
+
+### P1 Analysis Precision Fixes (post10)
+
+- **JS side-effect imports**: Bare `import './b.js'` patterns now detected in dependency graph
+- **Python self-cycle fix**: `from pkg import sub` in `pkg/sub.py` no longer creates false self-cycle
+- **Dead code — string stripping**: String literals (`"os"`, `'os'`) no longer counted as references
+- **Dead code — inline comments**: `# os` in inline comments no longer counted as reference
+- **Dead code — definition lines**: Definition lines (`def foo():`) no longer counted as self-references
+- **Module stats**: All modules now report real `files_processed` and `bytes_processed` (actual bytes read, not LOC)
+- **Tree-sitter parsers**: Documented as optional module with 0% coverage by design (`parsers.py`)
+- **Documentation**: README, CHANGELOG, LLM_CONTEXT updated to reflect post9/post10 reality
+
+## [2.3.0.post9] — 2026-07-21
+
+### Fixed (P0 Execution Lifecycle)
+- `unregister_request` in outer `finally` — no request leaks
+- Module failure → `analysis_complete=False`, `status=partial`
+- Skipped modules tracked in `scan_metadata.skipped` (not errors)
+- Post-processing checkpoints for deadline/cancellation
+- Permission-safe `load_suppressions`/`load_baseline`
+- Caller `request_id` via plugin → engine → scan_metadata
+- Thread-safe request registry (`threading.Lock`)
+
+### Added
+- `request_id` parameter on `analyze()` for external cancellation
+- `skipped` field in `scan_metadata` for intentional module exclusions
+- `module_stats` with per-module status, duration_ms, files_processed, error
+- Iterative cycle detection (no `RecursionError`)
+- Stable fingerprints (line-independent)
+- Broader suppression/baseline coverage (all finding types)
+- Secret redaction in all output formats
+
+### Tests
+- 62 tests (60 passed, 2 skipped — permission tests require non-root)
+
+## [2.3.0] — 2026-07-21
+
+### Added
+- `ScanPolicy` wired into `analyze()` — file limits, byte limits, timeout enforced
+- `quick_health()` is now truly lightweight (no reports, no git, no security)
+- `include_reports` parameter for fast scans
+- `.gitignore` file
+- `sabine-tool-api` declared as runtime dependency
+- `sabine_core.tools` entry point for Sabine Core plugin discovery
+- Plugin version now reads from package metadata (single source of truth)
+- AST-based McCabe cyclomatic complexity for Python files
+- Per-function/method McCabe complexity (Python AST)
+- `methodology` field in complexity output distinguishing AST from regex estimation
+- Confidence scores and reasons in dead code findings
+- `scanner_type` and `scanner_note` in security output
+- `verified_gates` and `release_ready` in health score output
+- `scan_metadata` with warnings, errors, files_skipped, and duration
+- Proper warning collection replacing all silent `except Exception: continue`
+- `ScanPolicy` class with configurable limits and symlink safety
+- Central `FileInventory` with iterative walk, realpath dedup, permission reporting
+- `ScanContext` with cooperative cancellation/timeout
+- `ModuleExecution` with isolation and error capture
+- Centralized ignore-policy (`_SKIP_DIRS`)
+- README.md, LICENSE, CHANGELOG.md, SECURITY.md
+
+### Fixed
+- Git churn `--grep` logic (was AND, now OR: `fix|bug|hotfix|patch`)
+- Java/Kotlin import normalization (no more false "com" dependencies)
+- Version consistency: package, plugin, and wrapper all report same version
+- `release_ready` always `False` unless explicitly verified
+- Symlink policy applied during file discovery
+- `analysis_complete` accounts for timeout and truncation
+
+### Changed
+- Dead code detection expanded to 12 languages (from 4)
+- Dependency graph expanded to 7 languages (from 4)
+- Health score now explicitly labeled as heuristic
+
+## [2.1.0] — 2026-07-21 (intermediate)
+
+- Expanded language support
+- Fixed dead code unused import detection
+- Fixed common names filter (13 → 129)
+
+## [2.0.0] — 2026-07-20
+
+- Initial modular release
+- 5 analysis dimensions
+- 3 report formats
+- Plugin protocol (SabineToolPlugin)

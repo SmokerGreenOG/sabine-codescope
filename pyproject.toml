@@ -1,0 +1,37 @@
+[build-system]
+requires = ["setuptools>=68.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "sabine-codescope"
+version = "2.3.0.post16"
+description = "Sabine Core — Codebase intelligence and verified project health analysis."
+requires-python = ">=3.10"
+license = {text = "MIT"}
+authors = [{name = "SmokerGreenOG"}]
+dependencies = [
+    "sabine-tool-api>=1.0,<2.0",
+]
+keywords = ["code-analysis", "code-health", "project-structure", "dead-code", "git-analytics"]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Programming Language :: Python :: 3",
+    "Topic :: Software Development :: Quality Assurance",
+]
+
+[project.entry-points."sabine_core.tools"]
+codescope = "sabine_codescope.plugin:create_plugin"
+
+[project.optional-dependencies]
+dev = [
+    "build>=1.2",
+    "pytest>=8",
+    "pytest-cov>=5",
+]
+
+[tool.setuptools.packages.find]
+include = ["sabine_codescope*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-ra --strict-markers"
