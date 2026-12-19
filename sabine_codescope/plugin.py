@@ -16,7 +16,7 @@ from sabine_tool_api import (
 try:
     _PLUGIN_VERSION = _pkg_version("sabine-codescope")
 except PackageNotFoundError:
-    _PLUGIN_VERSION = "2.3.0.post16"  # P0.14: matches pyproject + wrapper fallback
+    _PLUGIN_VERSION = "2.3.0.post17"  # P0.14: matches pyproject + wrapper fallback
 
 METADATA = ToolMetadata(
     tool_id="codescope",
@@ -60,28 +60,43 @@ def execute(request: ToolRequest) -> ToolResult:
     )
 
 
+def _validate_project_path(project_path) -> tuple[bool, str, str]:
+    """Validate a requested project directory.
+
+    Returns (ok, error_code, error_message).
+    """
+    if not project_path or not isinstance(project_path, str):
+        return False, "INVALID_INPUT", "No project_path provided"
+    try:
+        path = Path(project_path)
+        if not path.exists():
+            return False, "PATH_NOT_FOUND", f"Path not found: {project_path}"
+        if not path.is_dir():
+            return False, "NOT_A_DIRECTORY", (
+                f"Project path must be a directory, not a file: {project_path}"
+            )
+    except (OSError, ValueError) as exc:
+        return False, "INVALID_PATH", f"Invalid project path: {exc}"
+    return True, "", ""
+
+
 def _analyze(request: ToolRequest) -> ToolResult:
     """Run full multi-dimensional project analysis."""
     from sabine_codescope.wrapper import analyze, ScanPolicy
     from pathlib import Path
 
-    project_path = request.arguments.get("project_path", "")
-    include_git = request.arguments.get("include_git", True)
-    include_security = request.arguments.get("include_security", True)
+    args = request.arguments or {}
+    project_path = args.get("project_path", "")
+    include_git = args.get("include_git", True)
+    include_security = args.get("include_security", True)
 
-    if not project_path:
+    ok, code, message = _validate_project_path(project_path)
+    if not ok:
         return ToolResult(success=False, tool_id="codescope", operation="analyze",
-                         error_code="INVALID_INPUT", error_message="No project_path provided")
-
-    if not Path(project_path).exists():
-        return ToolResult(success=False, tool_id="codescope", operation="analyze",
-                         error_code="PATH_NOT_FOUND", error_message=f"Path not found: {project_path}")
-    if Path(project_path).is_file():
-        return ToolResult(success=False, tool_id="codescope", operation="analyze",
-                         error_code="NOT_A_DIRECTORY", error_message=f"Project path must be a directory, not a file: {project_path}")
+                         error_code=code, error_message=message)
 
     # P2.1: Build ScanPolicy from request arguments
-    policy_args = request.arguments.get("policy", {})
+    policy_args = args.get("policy", {}) or {}
     # P0.10: Validate policy is a mapping BEFORE ScanPolicy(**policy_args).
     # A list, string, or integer would cause TypeError instead of INVALID_POLICY.
     if not isinstance(policy_args, dict):
@@ -92,15 +107,23 @@ def _analyze(request: ToolRequest) -> ToolResult:
                 f"policy must be a mapping (dict), got {type(policy_args).__name__}"
             ),
         )
-    policy = ScanPolicy(**policy_args) if policy_args else ScanPolicy()
+    try:
+        policy = ScanPolicy(**policy_args) if policy_args else ScanPolicy()
+    except TypeError as exc:
+        return ToolResult(
+            success=False, tool_id="codescope", operation="analyze",
+            error_code="INVALID_POLICY",
+            error_message=f"Invalid policy: {exc}",
+        )
 
-    include_reports = request.arguments.get("include_reports", False)
+    include_reports = args.get("include_reports", False)
 
-    # P0.9: Pass caller request_id for cancellation support
+    # P0.9: Pass caller request_id for cancellation support (optional attr)
+    request_id = getattr(request, "request_id", None)
     result = analyze(project_path, include_git=include_git,
                     include_security=include_security,
                     policy=policy, include_reports=include_reports,
-                    request_id=request.request_id)
+                    request_id=request_id)
 
     # P0 R7: Extract scan_meta BEFORE any success/failure branching
     scan_meta = result.get("scan_metadata", {})
@@ -173,18 +196,12 @@ def _analyze(request: ToolRequest) -> ToolResult:
 def _quick_health(request: ToolRequest) -> ToolResult:
     """Fast health check for a project."""
     from sabine_codescope.wrapper import quick_health
-    from pathlib import Path
 
-    project_path = request.arguments.get("project_path", "")
-    if not project_path:
+    project_path = (request.arguments or {}).get("project_path", "")
+    ok, code, message = _validate_project_path(project_path)
+    if not ok:
         return ToolResult(success=False, tool_id="codescope", operation="quick_health",
-                         error_code="INVALID_INPUT", error_message="No project_path provided")
-    if not Path(project_path).exists():
-        return ToolResult(success=False, tool_id="codescope", operation="quick_health",
-                         error_code="PATH_NOT_FOUND", error_message=f"Path not found: {project_path}")
-    if Path(project_path).is_file():
-        return ToolResult(success=False, tool_id="codescope", operation="quick_health",
-                         error_code="NOT_A_DIRECTORY", error_message=f"Project path must be a directory, not a file: {project_path}")
+                         error_code=code, error_message=message)
 
     result = quick_health(project_path)
     if "error" in result or "error_code" in result:
@@ -201,18 +218,12 @@ def _quick_health(request: ToolRequest) -> ToolResult:
 def _scan_security(request: ToolRequest) -> ToolResult:
     """Quick security-only scan."""
     from sabine_codescope.wrapper import scan_security
-    from pathlib import Path
 
-    project_path = request.arguments.get("project_path", "")
-    if not project_path:
+    project_path = (request.arguments or {}).get("project_path", "")
+    ok, code, message = _validate_project_path(project_path)
+    if not ok:
         return ToolResult(success=False, tool_id="codescope", operation="scan_security",
-                         error_code="INVALID_INPUT", error_message="No project_path provided")
-    if not Path(project_path).exists():
-        return ToolResult(success=False, tool_id="codescope", operation="scan_security",
-                         error_code="PATH_NOT_FOUND", error_message=f"Path not found: {project_path}")
-    if Path(project_path).is_file():
-        return ToolResult(success=False, tool_id="codescope", operation="scan_security",
-                         error_code="NOT_A_DIRECTORY", error_message=f"Project path must be a directory, not a file: {project_path}")
+                         error_code=code, error_message=message)
 
     result = scan_security(project_path)
     # P0 R5: Check wrapper error results
@@ -227,18 +238,12 @@ def _scan_security(request: ToolRequest) -> ToolResult:
 def _find_dead_code(request: ToolRequest) -> ToolResult:
     """Quick dead-code-only scan."""
     from sabine_codescope.wrapper import find_dead_code
-    from pathlib import Path
 
-    project_path = request.arguments.get("project_path", "")
-    if not project_path:
+    project_path = (request.arguments or {}).get("project_path", "")
+    ok, code, message = _validate_project_path(project_path)
+    if not ok:
         return ToolResult(success=False, tool_id="codescope", operation="find_dead_code",
-                         error_code="INVALID_INPUT", error_message="No project_path provided")
-    if not Path(project_path).exists():
-        return ToolResult(success=False, tool_id="codescope", operation="find_dead_code",
-                         error_code="PATH_NOT_FOUND", error_message=f"Path not found: {project_path}")
-    if Path(project_path).is_file():
-        return ToolResult(success=False, tool_id="codescope", operation="find_dead_code",
-                         error_code="NOT_A_DIRECTORY", error_message=f"Project path must be a directory, not a file: {project_path}")
+                         error_code=code, error_message=message)
 
     result = find_dead_code(project_path)
     # P0 R5: Check wrapper error results

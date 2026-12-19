@@ -38,8 +38,10 @@ def fingerprint_finding(
     Returns:
         16-character hex fingerprint (64-bit, collision-resistant for codebases).
     """
-    # Normalize inputs
-    file_path = file_path.replace("\\", "/").lstrip("./")
+    # Normalize inputs (strip a single leading ./, not every dot/slash char)
+    file_path = file_path.replace("\\", "/")
+    while file_path.startswith("./"):
+        file_path = file_path[2:]
     evidence_norm = _normalize_evidence(evidence)
 
     # Build canonical representation (P0.8: line-independent for stability)

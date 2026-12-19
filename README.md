@@ -55,7 +55,7 @@ print(f"Health: {result['health_score']['score']}/100 ({result['health_score']['
 - **Dead Code**: Cannot detect framework callbacks, decorators, dependency injection, or dynamic imports. Regex-based — strings and comments are stripped, but scope-awareness is limited.
 - **Security**: Lightweight pattern scan only. Not a replacement for Semgrep, Bandit, Trivy, or CodeQL.
 - **Health Score**: Heuristic estimation. Check `verified_gates` for objective quality signals.
-- **Tree-sitter parsers** (`parsers.py`): Optional module with 0% test coverage by design — requires separate native dependencies.
+- **Tree-sitter parsers** (`parsers.py`): Optional native dependencies; falls back to regex when absent. Covered by tests (including fallback paths).
 
 ## Sabine Core Integration
 
@@ -90,7 +90,7 @@ dead = find_dead_code(project_path)
 
 ```bash
 pip install -e ".[dev]"
-pytest  # 62 tests
+pytest  # 258 tests (256 passed, 2 skipped on Windows)
 ```
 
 ## Author

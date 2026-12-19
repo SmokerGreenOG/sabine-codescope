@@ -15,7 +15,7 @@ from importlib.metadata import PackageNotFoundError, version as _v
 try:
     __version__ = _v("sabine-codescope")
 except PackageNotFoundError:
-    __version__ = "2.3.0.post16"  # P0.14: matches pyproject.toml
+    __version__ = "2.3.0.post17"  # P0.14: matches pyproject.toml
 
 from . import dead_code
 from . import deps
@@ -99,8 +99,13 @@ class ScanPolicy:
 
     def should_skip_file(self, path: Path) -> tuple[bool, str]:
         """Check if a file exceeds limits. Returns (skip, reason)."""
-        if self.max_file_bytes and path.stat().st_size > self.max_file_bytes:
-            return True, "file exceeds max_file_bytes"
+        if not self.max_file_bytes:
+            return False, ""
+        try:
+            if path.stat().st_size > self.max_file_bytes:
+                return True, "file exceeds max_file_bytes"
+        except OSError:
+            return True, "file not accessible"
         return False, ""
 
 
@@ -311,6 +316,9 @@ def analyze(project_path: str, include_git: bool = True, include_security: bool 
                 module_results["git"] = mr
                 if mr.status == "success" and mr.result:
                     result["git"] = mr.result
+                    git_warnings = mr.result.pop("warnings", [])
+                    if isinstance(git_warnings, list):
+                        warnings.extend(git_warnings)
                 else:
                     result["git"]["error"] = mr.error_message or "git analysis failed"
             else:
@@ -603,7 +611,12 @@ def _apply_suppression_filters(result: dict, suppressions: dict) -> None:
     suppressed_sec_total = len(suppressed_secrets) + len(suppressed_unsafe)
     result.setdefault("security", {})["total"] = active_sec_total
     result.setdefault("security", {})["suppressed_total"] = suppressed_sec_total
-    if active_sec_total == 0 and suppressed_sec_total > 0:
+    prior_risk = result.setdefault("security", {}).get("risk")
+    if prior_risk == "UNKNOWN" and active_sec_total == 0:
+        # The scan could not read every file; an UNKNOWN risk must not
+        # be downgraded to LOW/SUPPRESSED just because nothing was found.
+        result["security"]["risk"] = "UNKNOWN"
+    elif active_sec_total == 0 and suppressed_sec_total > 0:
         result.setdefault("security", {})["risk"] = "SUPPRESSED"
     elif active_sec_total == 0:
         result.setdefault("security", {})["risk"] = "LOW"

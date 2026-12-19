@@ -181,6 +181,28 @@ def _strip_strings_and_comments(code: str, ext: str) -> str:
 
 # ── File-level pattern analysis ─────────────────────────────────────
 
+_PY_FROM_PAREN_RE = re.compile(
+    r"^[ \t]*from[ \t]+(\S+)[ \t]+import[ \t]+\(([^)]*)\)", re.MULTILINE)
+_PY_FROM_LINE_RE = re.compile(
+    r"^[ \t]*from[ \t]+(\S+)[ \t]+import[ \t]+([^\n(#]+)", re.MULTILINE)
+_PY_DIRECT_RE = re.compile(r"^[ \t]*import[ \t]+([^\n#]+)", re.MULTILINE)
+_PY_IMPORT_ITEM_RE = re.compile(r"^(\w+)(?:\s+as\s+(\w+))?$")
+_PY_DIRECT_ITEM_RE = re.compile(r"^([\w.]+)(?:\s+as\s+(\w+))?$")
+
+
+def _line_index(code: str) -> list[int]:
+    return [i for i, ch in enumerate(code) if ch == "\n"]
+
+
+def _line_at(newlines: list[int], pos: int) -> int:
+    from bisect import bisect_right
+    return bisect_right(newlines, pos) + 1
+
+
+def _split_import_items(block: str) -> list[str]:
+    return [part.strip() for part in block.replace("\\", " ").split(",")]
+
+
 def _process_dead_code_file(
     code: str,
     rel: str,
@@ -191,10 +213,10 @@ def _process_dead_code_file(
     imports: defaultdict,
 ) -> None:
     """Extract definitions, imports, and references from a single file."""
-    # P0.10: Deduplicate imports — a single `import os` can match both
-    # import_direct and import_direct_multi patterns. Track per-file+name
-    # to avoid double-counting the same statement.
+    # P0.10: Deduplicate imports — a single statement can match several
+    # patterns. Track per-file+name to avoid double-counting.
     seen_imports: set[tuple[str, str]] = set()
+    newlines = _line_index(code)
 
     # Phase 1a: find definitions
     for key in ("function", "method"):
@@ -204,66 +226,52 @@ def _process_dead_code_file(
                 # P1.1: Don't filter private symbols at collection time —
                 # let confidence scoring handle them (with proper reasons)
                 if name and len(name) > 1:
-                    line = code[:m.start()].count('\n') + 1
-                    definitions[name.lower()].append((rel, line, key))
+                    definitions[name.lower()].append(
+                        (rel, _line_at(newlines, m.start()), key))
 
     if "class" in patterns:
         for m in patterns["class"].finditer(code):
             name = next((g for g in m.groups() if g), None)
             if name and len(name) > 1 and name[0].isupper():
-                line = code[:m.start()].count('\n') + 1
-                definitions[name.lower()].append((rel, line, "class"))
+                definitions[name.lower()].append(
+                    (rel, _line_at(newlines, m.start()), "class"))
 
     # Phase 1b: collect imports (with alias detection P1.1)
-    _import_stmt_pat = re.compile(
-        r"^from\s+\S+\s+import\s+(\w+)(?:\s+as\s+(\w+))?", re.MULTILINE,
-    )
-    for m in _import_stmt_pat.finditer(code):
-        original = m.group(1)
-        alias = m.group(2)
-        import_name = alias if alias else original
-        if import_name and len(import_name) > 1:
-            key = (rel, import_name.lower())
-            if key in seen_imports:
-                continue
-            seen_imports.add(key)
-            imports[import_name.lower()].append((
-                rel, code[:m.start()].count('\n') + 1,
-                f"from X import {original}" + (f" as {alias}" if alias else ""),
-            ))
+    def _add_import(import_name: str, line_no: int, stmt: str) -> None:
+        if not import_name or len(import_name) <= 1:
+            return
+        key = (rel, import_name.lower())
+        if key in seen_imports:
+            return
+        seen_imports.add(key)
+        imports[import_name.lower()].append((rel, line_no, stmt))
 
-    # P0.8: Handle 'import x' / 'import x as y' patterns
-    if "import_direct" in patterns:
-        _import_direct_pat = patterns["import_direct"]
-        for m in _import_direct_pat.finditer(code):
-            module_name = m.group(1)
-            alias = m.group(2)
-            import_name = alias if alias else module_name
-            if import_name and len(import_name) > 1:
-                key = (rel, import_name.lower())
-                if key in seen_imports:
+    # `from x import a, b as c` and parenthesized multi-line variants.
+    for pat in ((_PY_FROM_PAREN_RE, _PY_FROM_LINE_RE) if ext == ".py" else ()):
+        for m in pat.finditer(code):
+            module = m.group(1)
+            if module == "__future__":
+                continue  # compiler directive, not a runtime import
+            line_no = _line_at(newlines, m.start())
+            for item in _split_import_items(m.group(2)):
+                im = _PY_IMPORT_ITEM_RE.match(item)
+                if not im:
                     continue
-                seen_imports.add(key)
-                imports[import_name.lower()].append((
-                    rel, code[:m.start()].count('\n') + 1,
-                    f"import {module_name}" + (f" as {alias}" if alias else ""),
-                ))
+                original, alias = im.group(1), im.group(2)
+                stmt = f"from {module} import {original}" + (f" as {alias}" if alias else "")
+                _add_import(alias or original, line_no, stmt)
 
-    if "import_direct_multi" in patterns and "import_split" in patterns:
-        for m in patterns["import_direct_multi"].finditer(code):
-            block = m.group(1)
-            for sm in patterns["import_split"].finditer(block + ')'):
-                name = sm.group(1)
-                if name and len(name) > 1:
-                    key = (rel, name.lower())
-                    if key in seen_imports:
-                        continue
-                    seen_imports.add(key)
-                    imports[name.lower()].append((
-                        rel,
-                        code[:m.start()].count('\n') + 1,
-                        f"import ... {name}",
-                    ))
+    # P0.8: Handle 'import x' / 'import x as y' / 'import a, b as c'.
+    for m in (_PY_DIRECT_RE.finditer(code) if ext == ".py" else ()):
+        line_no = _line_at(newlines, m.start())
+        for item in _split_import_items(m.group(1)):
+            im = _PY_DIRECT_ITEM_RE.match(item)
+            if not im:
+                continue
+            module_name, alias = im.group(1), im.group(2)
+            bound = alias or module_name.split(".")[0]
+            stmt = f"import {module_name}" + (f" as {alias}" if alias else "")
+            _add_import(bound, line_no, stmt)
 
     # Phase 2: count all references with strings and comments stripped.
     # P1: `print("os")`, `# os`, and `x = 1  # os` no longer create
@@ -334,36 +342,42 @@ def find_unused(
                 definitions, references, imports,
             )
     else:
-        for f in root.rglob("*"):
-            if not f.is_file():
-                continue
-            if any(p.startswith('.') for p in f.parts):
-                continue
-            if any(s in f.parts for s in skip_dirs):
-                continue
-
-            ext = f.suffix.lower()
-            patterns = _PATTERNS.get(ext)
-            if not patterns:
-                continue
-
-            try:
-                code = f.read_text(encoding='utf-8', errors='ignore')
-                files_processed += 1
-                bytes_processed += f.stat().st_size
-            except Exception as e:
-                rel = str(f.relative_to(root))
-                warnings.append({
-                    "file": rel, "module": "dead_code",
-                    "error": f"Cannot read file: {e}",
-                })
-                continue
-
-            rel = str(f.relative_to(root))
-            _process_dead_code_file(
-                code, rel, ext, patterns,
-                definitions, references, imports,
+        import os
+        for dirpath, dirnames, filenames in os.walk(root, followlinks=False):
+            rel_dir = Path(dirpath).relative_to(root) if Path(dirpath) != root else Path()
+            dirnames[:] = sorted(
+                d for d in dirnames
+                if d not in skip_dirs
+                and not d.startswith('.')
+                and not Path(dirpath, d).is_symlink()
             )
+            for fname in sorted(filenames):
+                if fname.startswith('.'):
+                    continue
+                f = Path(dirpath) / fname
+                if f.is_symlink() or not f.is_file():
+                    continue
+                ext = f.suffix.lower()
+                patterns = _PATTERNS.get(ext)
+                if not patterns:
+                    continue
+                rel = (rel_dir / fname).as_posix()
+
+                try:
+                    code = f.read_text(encoding='utf-8', errors='ignore')
+                    files_processed += 1
+                    bytes_processed += f.stat().st_size
+                except Exception as e:
+                    warnings.append({
+                        "file": rel, "module": "dead_code",
+                        "error": f"Cannot read file: {e}",
+                    })
+                    continue
+
+                _process_dead_code_file(
+                    code, rel, ext, patterns,
+                    definitions, references, imports,
+                )
 
     # ── Phase 3: flag unused definitions ────────────────────────────
     unused_funcs = []

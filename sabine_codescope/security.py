@@ -4,10 +4,14 @@ Runs without external tools — pure regex analysis.
 
 v2.3 — Optional files parameter for central FileInventory integration.
 v2.3-r4 — P0.1: Broad spectrum secret redaction, no hint char leaks.
+v2.3-r5 — Accuracy: credential-only connection strings, placeholder/env-ref filtering,
+          overlap dedup, comment-line filtering, bisect line numbers, extra token rules.
 Signed: SmokerGreenOG | Sabine Core Tools Suite
 """
 from __future__ import annotations
 
+import bisect
+import os
 import re
 from pathlib import Path
 from collections import defaultdict
@@ -24,9 +28,22 @@ _SECRET_PATTERNS = {
     "private_key": (re.compile(r"-----BEGIN (?:RSA|EC|DSA|OPENSSH) PRIVATE KEY-----"), 0.99),
     "google_api": (re.compile(r"AIza[0-9A-Za-z\-_]{35}"), 0.90),
     "github_token": (re.compile(r"(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9_]{36,}"), 0.95),
-    "jwt_token": (re.compile(r"eyJ[A-Za-z0-9\-_=]+\.[A-Za-z0-9\-_=]+\.?[A-Za-z0-9\-_.+/=]*"), 0.60),
+    "slack_token": (re.compile(r"xox[baprs]-[0-9A-Za-z-]{10,}"), 0.90),
+    "stripe_key": (re.compile(r"(?:sk|rk)_live_[0-9A-Za-z]{24,}"), 0.95),
+    "npm_token": (re.compile(r"npm_[A-Za-z0-9]{36}"), 0.90),
+    "pypi_token": (re.compile(r"pypi-[A-Za-z0-9_-]{50,}"), 0.90),
+    # JWT: all three segments must be non-trivial to avoid random base64 noise
+    "jwt_token": (re.compile(r"eyJ[A-Za-z0-9\-_]{8,}\.[A-Za-z0-9\-_]{8,}\.[A-Za-z0-9\-_]{8,}"), 0.60),
     "generic_secret": (re.compile(r"(?i)(?:secret|password|api[_-]?key|token|auth)(?!Method|Provider|Manager|Service|Factory|Handler|Controller)(?:_\w*)?\s*[:=]\s*['\"]([^'\"]{8,})['\"]"), 0.65),
-    "connection_string": (re.compile(r"(?:mongodb|mysql|postgresql|jdbc|sqlite)://[^'\s\"\)]+"), 0.80),
+    # Only connection strings that embed credentials are secrets; a plain
+    # sqlite:///file or host-only URL is configuration, not a leaked secret.
+    "connection_string": (
+        re.compile(
+            r"(?:mongodb(?:\+srv)?|mysql|postgresql|postgres|redis|amqp|jdbc:[a-z]+)://"
+            r"[^:'\"\s/@]+:[^'\"\s/@]+@[^'\"\s]+"
+        ),
+        0.80,
+    ),
 }
 
 # Unsafe code patterns — (pattern, confidence, severity)
@@ -39,11 +56,15 @@ _UNSAFE_PATTERNS = {
     "allow_all_origins": (re.compile(r"Access-Control-Allow-Origin\s*:\s*\*|allow_origins\s*=\s*\[.{0,5}\*"), 0.85, "medium"),
     "insecure_ssl": (re.compile(r"(?i)verify\s*=\s*False|ssl_verify\s*=\s*false|check_hostname\s*=\s*False"), 0.85, "medium"),
     "shell_injection": (re.compile(r"(?:os\.system|subprocess\.call|subprocess\.Popen)\s*\(.*\+"), 0.55, "high"),
+    "shell_true": (re.compile(r"\bshell\s*=\s*True\b"), 0.75, "high"),
+    "pickle_load": (re.compile(r"\b(?:pickle|cPickle|dill)\.loads?\s*\("), 0.65, "medium"),
+    "yaml_unsafe_load": (re.compile(r"\byaml\.load\s*\("), 0.60, "medium"),
 }
 
 # P0.1 R4: Broad-spectrum redaction patterns — catches everything the scanner finds
 # plus a catch-all for any credential-like assignment (any length).
 _REDACT_PATTERNS: list[re.Pattern] = []
+
 
 def _init_redact_patterns() -> None:
     """Lazy-init the redaction pattern list (after module-level patterns exist)."""
@@ -61,6 +82,60 @@ def _init_redact_patterns() -> None:
     _REDACT_PATTERNS.append(re.compile(
         r"(?i)(?:password|secret|api[_-]?key|token|auth)\s*[:=]\s*['\"]([^'\"]+)['\"]"
     ))
+
+
+# ── Placeholder / false-positive filtering ──────────────────────────
+
+_PLACEHOLDER_MARKERS = (
+    "example", "placeholder", "your_", "your-", "xxxx", "todo", "changeme",
+    "change_me", "change-me", "dummy", "sample", "replace_me", "insert_",
+    "redacted", "not_a_real", "fake", "<your",
+)
+
+_ENV_REF_RE = re.compile(
+    r"^(?:\$\{?|\{\{?|%\(|os\.environ|process\.env|getenv|env\.|System\.getenv)",
+    re.IGNORECASE,
+)
+
+# Unsafe-pattern hits on pure comment lines are documented false positives.
+_COMMENT_PREFIXES = ("#", "//", "/*", "*", "--")
+
+
+def _is_placeholder_match(match: re.Match, rule_id: str) -> bool:
+    """Return True when a regex hit is clearly a placeholder, not a real secret."""
+    quoted = match.group(1) if match.re.groups else None
+    value = quoted if quoted is not None else match.group(0)
+    low = value.lower()
+    if any(marker in low for marker in _PLACEHOLDER_MARKERS):
+        return True
+    if rule_id in ("generic_secret", "aws_secret", "connection_string"):
+        stripped = value.strip()
+        if _ENV_REF_RE.match(stripped):
+            return True
+        # Values like '***' or 'aaaa' carry no entropy.
+        if len(stripped) >= 3 and len(set(stripped)) <= 2:
+            return True
+    return False
+
+
+def _inside_comment(code: str, pos: int) -> bool:
+    """True when the match position sits on a comment-only line prefix."""
+    line_start = code.rfind("\n", 0, pos) + 1
+    prefix = code[line_start:pos].lstrip()
+    return prefix.startswith(_COMMENT_PREFIXES)
+
+
+def _build_line_index(code: str) -> list[int]:
+    return [m.start() for m in re.finditer("\n", code)]
+
+
+def _line_of(newlines: list[int], pos: int) -> int:
+    return bisect.bisect_right(newlines, pos) + 1
+
+
+def _allowed_hidden(part: str) -> bool:
+    """Dotenv files (.env, .env.local, ...) are scanned; other dotfiles are skipped."""
+    return part == ".env" or part.startswith(".env.")
 
 
 def scan(
@@ -84,6 +159,7 @@ def scan(
     unsafe = []
     files_processed = 0
     bytes_processed = 0
+    placeholders_skipped = 0
 
     skip_dirs = {'node_modules', '__pycache__', '.git', 'build', 'dist', 'venv', '.venv',
                  'target', '.gradle', '.idea'}
@@ -97,9 +173,10 @@ def scan(
                 context.checkpoint()
             if sf.ext in skip_exts:
                 continue
-            if any(p.startswith('.') and p != '.env' for p in Path(sf.relative).parts):
+            rel_parts = Path(sf.relative).parts
+            if any(p.startswith('.') and not _allowed_hidden(p) for p in rel_parts):
                 continue
-            if any(s in Path(sf.relative).parts for s in skip_dirs):
+            if any(s in rel_parts for s in skip_dirs):
                 continue
             if sf.size_bytes > 1_000_000:
                 continue
@@ -115,35 +192,47 @@ def scan(
                 })
                 continue
 
-            _scan_file(code, sf.relative, secrets, unsafe)
+            placeholders_skipped += _scan_file(code, sf.relative, secrets, unsafe)
     else:
-        for f in root.rglob("*"):
-            if not f.is_file(): continue
-            if any(p.startswith('.') and p != '.env' for p in f.parts): continue
-            if any(s in f.parts for s in skip_dirs): continue
-            if f.suffix.lower() in skip_exts: continue
-            if f.stat().st_size > 1_000_000: continue
+        # os.walk with followlinks=False: never escape the project through
+        # symlinked directories, and prune skip-dirs before descending.
+        for dirpath, dirnames, filenames in os.walk(root, followlinks=False):
+            dirnames[:] = sorted(
+                d for d in dirnames
+                if d not in skip_dirs and not d.startswith('.')
+            )
+            for fname in sorted(filenames):
+                if fname.startswith('.') and not _allowed_hidden(fname):
+                    continue
+                f = Path(dirpath) / fname
+                if f.is_symlink() or not f.is_file():
+                    continue
+                if f.suffix.lower() in skip_exts:
+                    continue
+                try:
+                    st = f.stat()
+                    if st.st_size > 1_000_000:
+                        continue
+                    code = f.read_text(encoding='utf-8', errors='ignore')
+                    files_processed += 1
+                    bytes_processed += st.st_size
+                except Exception as e:
+                    rel = str(f.relative_to(root))
+                    warnings.append({
+                        "file": rel, "module": "security",
+                        "error": f"Cannot read file: {e}",
+                    })
+                    continue
 
-            try:
-                code = f.read_text(encoding='utf-8', errors='ignore')
-                files_processed += 1
-                bytes_processed += f.stat().st_size
-            except Exception as e:
                 rel = str(f.relative_to(root))
-                warnings.append({
-                    "file": rel, "module": "security",
-                    "error": f"Cannot read file: {e}",
-                })
-                continue
+                placeholders_skipped += _scan_file(code, rel, secrets, unsafe)
 
-            rel = str(f.relative_to(root))
-            _scan_file(code, rel, secrets, unsafe)
-
-    # Deduplicate
+    # Deduplicate on the exact finding identity: distinct matches on the same
+    # line (different fingerprints) are kept; identical repeats collapse.
     seen = set()
     unique_secrets = []
     for s in secrets:
-        key = (s["file"], s["line"], s["rule_id"])
+        key = (s["file"], s["line"], s["rule_id"], s.get("fingerprint"))
         if key not in seen:
             seen.add(key)
             unique_secrets.append(s)
@@ -151,7 +240,7 @@ def scan(
     seen = set()
     unique_unsafe = []
     for u in unsafe:
-        key = (u["file"], u["line"], u["rule_id"])
+        key = (u["file"], u["line"], u["rule_id"], u.get("fingerprint"))
         if key not in seen:
             seen.add(key)
             unique_unsafe.append(u)
@@ -166,6 +255,7 @@ def scan(
         "risk": risk,
         "files_processed": files_processed,
         "bytes_processed": bytes_processed,
+        "placeholders_skipped": placeholders_skipped,
         "methodology": "regex_pattern_scan",
         "scanner_type": "lightweight_source_code_pattern_scanner",
         "scanner_note": (
@@ -197,35 +287,48 @@ def _redact_secrets_from_text(text: str) -> str:
     return result
 
 
-def _scan_file(code: str, rel: str, secrets: list, unsafe: list) -> None:
-    """Scan a single file's content for secrets and unsafe patterns."""
+def _scan_file(code: str, rel: str, secrets: list, unsafe: list) -> int:
+    """Scan a single file's content for secrets and unsafe patterns.
+
+    Returns the number of placeholder matches that were deliberately skipped.
+    """
     from sabine_codescope.fingerprint import security_secret_fingerprint, security_unsafe_fingerprint
     import hashlib
+
+    newlines = _build_line_index(code)
+    placeholders_skipped = 0
 
     # Secret scanning
     for rule_id, (pattern, confidence) in _SECRET_PATTERNS.items():
         for m in pattern.finditer(code):
-            line = code[:m.start()].count('\n') + 1
+            if _is_placeholder_match(m, rule_id):
+                placeholders_skipped += 1
+                continue
+            # password assignments are reported by the dedicated unsafe rule
+            if rule_id == "generic_secret" and re.match(r"(?i)password\s*[:=]", m.group(0)):
+                continue
+            line = _line_of(newlines, m.start())
             match_full = m.group(0)
             # NEVER expose the actual secret in output. Use hash only.
             value_hash = "sha256:" + hashlib.sha256(match_full.encode()).hexdigest()[:12]
             # P0.1 R4: No original characters in hint — only hash fragment
             hint = "[REDACTED:" + hashlib.sha256(match_full.encode()).hexdigest()[:8] + "]"
 
-            if not any(x in match_full.lower() for x in ('example', 'placeholder', 'your-', 'xxxx', 'todo')):
-                secrets.append({
-                    "file": rel, "line": line, "rule_id": rule_id,
-                    "value_hash": value_hash,
-                    "redacted_hint": hint,
-                    "confidence": round(confidence, 2),
-                    "requires_verification": True,
-                    "fingerprint": security_secret_fingerprint(rule_id, rel, line, match_full),
-                })
+            secrets.append({
+                "file": rel, "line": line, "rule_id": rule_id,
+                "value_hash": value_hash,
+                "redacted_hint": hint,
+                "confidence": round(confidence, 2),
+                "requires_verification": True,
+                "fingerprint": security_secret_fingerprint(rule_id, rel, line, match_full),
+            })
 
     # Unsafe pattern scanning
     for rule_id, (pattern, confidence, severity) in _UNSAFE_PATTERNS.items():
         for m in pattern.finditer(code):
-            line = code[:m.start()].count('\n') + 1
+            if _inside_comment(code, m.start()):
+                continue
+            line = _line_of(newlines, m.start())
             raw_context = code[max(0, m.start()-30):m.end()+30].replace('\n', ' ')
             # P0.1: Redact potential secrets from context BEFORE storing
             context = _redact_secrets_from_text(raw_context)
@@ -237,3 +340,5 @@ def _scan_file(code: str, rel: str, secrets: list, unsafe: list) -> None:
                 "requires_verification": True,
                 "fingerprint": security_unsafe_fingerprint(rule_id, rel, line, context),
             })
+
+    return placeholders_skipped

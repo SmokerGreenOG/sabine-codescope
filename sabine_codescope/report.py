@@ -34,13 +34,21 @@ def to_terminal(analysis: dict) -> str:
     dep = analysis.get("dependencies_graph", {})
     
     bar = "═" * 55
-    
+
+    hs = h.get("score")
+    if hs is None:
+        health_line = f"🏥 Health: N/A ({h.get('grade', 'PROVISIONAL')})"
+        if h.get("provisional_reason"):
+            health_line += f" — {h['provisional_reason']}"
+    else:
+        health_line = f"🏥 Health: {hs}/100  Grade: {h.get('grade', '?')}"
+
     lines = [
         f"╔{bar}╗",
         f"║  CODESCOPE ANALYSIS — {analysis.get('project', '?')[:35].ljust(35)} ║",
         f"╚{bar}╝",
         "",
-        f"🏥 Health: {h.get('score', '?')}/100  Grade: {h.get('grade', '?')}",
+        health_line,
         "",
     ]
     
@@ -72,8 +80,13 @@ def to_terminal(analysis: dict) -> str:
     # Security
     if sec:
         risk = sec.get("risk", "LOW")
-        icon = "🔴" if risk == "CRITICAL" else "🟠" if risk == "HIGH" else "🟡" if risk == "MEDIUM" else "🟢"
+        icon = {
+            "CRITICAL": "🔴", "HIGH": "🟠", "MEDIUM": "🟡",
+            "LOW": "🟢", "SUPPRESSED": "🟢", "UNKNOWN": "⚪",
+        }.get(risk, "🟢")
         lines.append(f"{icon} Security: {sec.get('total', 0)} findings — Risk: {risk}")
+        if sec.get("error"):
+            lines.append(f"    ⚠️  Security scan issue: {sec['error']}")
         if sec.get("secrets"):
             lines.append(f"    ⚠️  {len(sec['secrets'])} potential secrets found!")
         lines.append("")
@@ -128,7 +141,7 @@ def to_markdown(analysis: dict) -> str:
     md = [
         f"# CodeScope Analysis: {analysis.get('project', 'Unknown')}",
         f"",
-        f"**Health Score:** {h.get('score', '?')}/100 ({h.get('grade', '?')})  ",
+        f"**Health Score:** {h.get('score') if h.get('score') is not None else 'N/A'} ({h.get('grade', '?')})  ",
         f"**Analyzed:** {analysis.get('analyzed_at', '')[:19]}  ",
         f"",
         f"## 📊 Score Breakdown",
@@ -139,7 +152,7 @@ def to_markdown(analysis: dict) -> str:
     
     for k, v in h.get("breakdown", {}).items():
         mx = h.get("max_possible", {}).get(k, 25)
-        md.append(f"| {k} | {v} | {mx} |")
+        md.append(f"| {k} | {v if v is not None else 'N/A'} | {mx} |")
     
     md += [
         f"",
@@ -169,6 +182,7 @@ def to_markdown(analysis: dict) -> str:
         for d in dc["functions"][:10]:
             md.append(f"| {d['file']} | {d['line']} | {d['name']} | {d['refs']} |")
     
+    cr = cmp.get("comment_ratio", 0) or 0
     md += [
         f"",
         f"## 📈 Complexity",
@@ -176,7 +190,7 @@ def to_markdown(analysis: dict) -> str:
         f"- **Files analyzed:** {cmp.get('files_analyzed', 0)}",
         f"- **Total LOC:** {cmp.get('total_loc', 0)}",
         f"- **Avg complexity:** {cmp.get('avg_complexity', 0)}",
-        f"- **Comment ratio:** {cmp.get('comment_ratio', 0):.1%}",
+        f"- **Comment ratio:** {float(cr):.1%}",
         f"",
     ]
     

@@ -34,7 +34,7 @@ _JS_PATTERNS = [
 
 _IMPORT_PATTERNS = {
     ".py": [
-        (re.compile(r"^\s*from\s+\.(\S+)\s+import", re.MULTILINE), "relative"),
+        (re.compile(r"^\s*from\s+(\.\S+)\s+import", re.MULTILINE), "relative"),
         (re.compile(r"^\s*from\s+(\S+)\s+import\s+(\w+)", re.MULTILINE), "submodule"),  # P0.8: from pkg import sub → pkg.sub
         (re.compile(r"^\s*from\s+(\S+)\s+import", re.MULTILINE), "absolute"),
         (re.compile(r"^\s*import\s+(\S+)", re.MULTILINE), "import"),
@@ -140,21 +140,27 @@ def _resolve_import_to_file(
         dots = len(imported) - len(imported.lstrip('.'))
         rest = imported.lstrip('.')
 
-        # Get the package path of from_file
+        # Get the package path of from_file:
+        #   pkg/mod.py      → package pkg   (level 1 = pkg)
+        #   pkg/__init__.py → package pkg   (level 1 = pkg)
+        # Each extra dot goes one level up from that package.
         from_parts = from_file.replace('\\', '/')
         if from_parts.endswith('.py'):
-            from_parts = from_parts[:-3]  # P1: safe suffix removal, not rstrip
+            from_parts = from_parts[:-3]
         from_parts = from_parts.split('/')
-        if from_parts[-1] == '__init__':
+        if from_parts and from_parts[-1] == '__init__':
             from_parts = from_parts[:-1]
+        elif from_parts:
+            from_parts = from_parts[:-1]  # drop the module file name
 
-        # Go up `dots` levels
-        if dots <= len(from_parts):
-            base = from_parts[:-dots] if dots <= len(from_parts) else []
-            target_parts = base + ([rest] if rest else [])
-            target_module = '.'.join(target_parts)
-            if target_module in module_index:
-                return (module_index[target_module], "internal")
+        up = dots - 1
+        base = from_parts[:len(from_parts) - up] if up <= len(from_parts) else []
+        target_parts = base + (rest.split('.') if rest else [])
+        target_module = '.'.join(p for p in target_parts if p)
+        if target_module in module_index:
+            return (module_index[target_module], "internal")
+        if target_module + '.__init__' in module_index:
+            return (module_index[target_module + '.__init__'], "internal")
 
     # Absolute import: try to find in module index
     if ext == '.py':
@@ -264,23 +270,35 @@ def build_graph(
 
             _extract_raw_edges(code, sf.relative, sf.ext, raw_edges)
     else:
-        for f in root.rglob("*"):
-            if not f.is_file(): continue
-            if any(p.startswith('.') for p in f.parts): continue
-            if any(s in f.parts for s in skip_dirs): continue
-            ext = f.suffix.lower()
-            if ext not in _IMPORT_PATTERNS: continue
-
-            nodes.add(str(f.relative_to(root)))
-            try:
-                code = f.read_text(encoding='utf-8', errors='ignore')
-                files_processed += 1
-                bytes_processed += f.stat().st_size
-            except Exception as e:
-                warnings.append({"file": str(f.relative_to(root)), "module": "deps",
-                                 "error": f"Cannot read file: {e}"})
-                continue
-            _extract_raw_edges(code, str(f.relative_to(root)), ext, raw_edges)
+        import os
+        for dirpath, dirnames, filenames in os.walk(root, followlinks=False):
+            if context:
+                context.checkpoint()
+            dirnames[:] = sorted(
+                d for d in dirnames
+                if d not in skip_dirs and not d.startswith('.')
+                and not (Path(dirpath) / d).is_symlink()
+            )
+            for fname in sorted(filenames):
+                if fname.startswith('.'):
+                    continue
+                f = Path(dirpath) / fname
+                if f.is_symlink() or not f.is_file():
+                    continue
+                ext = f.suffix.lower()
+                if ext not in _IMPORT_PATTERNS:
+                    continue
+                rel = f.relative_to(root).as_posix()
+                nodes.add(rel)
+                try:
+                    code = f.read_text(encoding='utf-8', errors='ignore')
+                    files_processed += 1
+                    bytes_processed += f.stat().st_size
+                except Exception as e:
+                    warnings.append({"file": rel, "module": "deps",
+                                     "error": f"Cannot read file: {e}"})
+                    continue
+                _extract_raw_edges(code, rel, ext, raw_edges)
 
     # ── Build module index and resolve imports ──────────────────────
     module_index = _build_module_index(nodes)
@@ -446,6 +464,11 @@ def _extract_raw_edges(
             if not imported:
                 continue
             if imported.startswith('#') or imported.startswith('//'):
+                continue
+            # Relative imports are handled by the dedicated "relative" pattern;
+            # letting "submodule"/"absolute" also fire would emit bogus
+            # edges such as ".helper.thing" or ".".
+            if _imp_type in ("submodule", "absolute") and imported.startswith("."):
                 continue
             # P0.11: Strip trailing semicolon from Java/C# imports
             imported = imported.rstrip(';')

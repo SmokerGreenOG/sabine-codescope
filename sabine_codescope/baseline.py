@@ -47,9 +47,32 @@ def save_baseline(project_root: str | Path, findings: dict[str, Any]) -> Path:
         },
     }
 
-    path.write_text(json.dumps(baseline, indent=2, default=str, ensure_ascii=False),
-                    encoding="utf-8")
+    _atomic_write_text(path, json.dumps(baseline, indent=2, default=str, ensure_ascii=False))
     return path
+
+
+def _atomic_write_text(path: Path, text: str) -> None:
+    """Write text atomically (temp file in same dir + os.replace).
+
+    os.replace replaces the directory entry itself, so a symlink placed at
+    ``path`` is replaced rather than followed to an outside target.
+    """
+    import os
+    import tempfile
+
+    fd, tmp = tempfile.mkstemp(prefix=path.name + ".", suffix=".tmp", dir=str(path.parent))
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8", newline="") as fh:
+            fh.write(text)
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(tmp, path)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
 
 
 def load_baseline(project_root: str | Path) -> dict[str, Any] | None:
@@ -59,9 +82,17 @@ def load_baseline(project_root: str | Path) -> dict[str, Any] | None:
         return None
 
     try:
-        return json.loads(path.read_text(encoding="utf-8"))
-    except (json.JSONDecodeError, OSError):
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (json.JSONDecodeError, OSError, UnicodeError):
         return None
+    # Harden against malformed/hostile baseline content: only accept the
+    # expected shape so delta computation cannot crash the whole scan.
+    if not isinstance(data, dict):
+        return None
+    findings = data.get("findings")
+    if findings is not None and not isinstance(findings, list):
+        return None
+    return data
 
 
 def compute_delta(
@@ -196,4 +227,10 @@ def _extract_findings_for_baseline(analysis: dict[str, Any]) -> list[dict]:
 
 def _collect_fingerprints(findings_list: list[dict]) -> dict[str, dict]:
     """Build {fingerprint: finding} dict."""
-    return {f["fingerprint"]: f for f in findings_list if "fingerprint" in f}
+    if not isinstance(findings_list, list):
+        return {}
+    return {
+        f["fingerprint"]: f
+        for f in findings_list
+        if isinstance(f, dict) and isinstance(f.get("fingerprint"), str) and f["fingerprint"]
+    }

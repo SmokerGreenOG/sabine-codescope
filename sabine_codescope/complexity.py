@@ -51,7 +51,7 @@ def _python_cyclomatic(code: str) -> int:
 # ── Per-function/method McCabe complexity (Python AST) ──────────────
 
 
-def _per_function_complexity(code: str) -> list[dict]:
+def _per_function_complexity(code: str, file_path: str = "") -> list[dict]:
     """Return per-callable McCabe complexity for Python source.
 
     Each result: {"name": str, "line": int, "complexity": int, "kind": str,
@@ -98,22 +98,22 @@ def _per_function_complexity(code: str) -> list[dict]:
                 "kind": kind,
                 "grade": grade,
                 "args": args,
-                "fingerprint": _make_cx_fingerprint(name, "", node.lineno, complexity),
+                "fingerprint": _make_cx_fingerprint(name, file_path, node.lineno, complexity),
             })
 
         def visit_FunctionDef(self, node):
             self._add_callable(node, "function")
             # Visit non-function children only (no double-count)
             for stmt in node.body:
-                if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)):
-                    self.visit(stmt)  # recurse for nested
+                if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                    self.visit(stmt)  # recurse for nested functions/classes
                 else:
                     self.generic_visit(stmt)
 
         def visit_AsyncFunctionDef(self, node):
             self._add_callable(node, "async_function")
             for stmt in node.body:
-                if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
                     self.visit(stmt)
                 else:
                     self.generic_visit(stmt)
@@ -122,7 +122,7 @@ def _per_function_complexity(code: str) -> list[dict]:
             # P1.3: Track class for qualified names + kind=method
             self._class_stack.append(node.name)
             for stmt in node.body:
-                if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
                     self.visit(stmt)
             self._class_stack.pop()
 
@@ -251,17 +251,12 @@ def _regex_complexity(code: str, ext: str) -> int:
 
 # ── LOC counting ────────────────────────────────────────────────────
 
-def _count_loc(filepath: Path) -> dict:
-    """Count lines of code, blanks, comments."""
-    try:
-        lines = filepath.read_text(encoding='utf-8', errors='ignore').split('\n')
-    except (OSError, UnicodeError, PermissionError):
-        return {"total": 0, "code": 0, "blank": 0, "comment": 0}
-
+def _loc_from_text(text: str, ext: str) -> dict:
+    """Count lines of code, blanks, comments from already-read file text."""
+    lines = text.split('\n')
     total = len(lines)
     blank = sum(1 for l in lines if not l.strip())
 
-    ext = filepath.suffix.lower()
     comment = 0
     in_block = False
     for line in lines:
@@ -280,6 +275,15 @@ def _count_loc(filepath: Path) -> dict:
 
     code = total - blank - comment
     return {"total": total, "code": code, "blank": blank, "comment": comment}
+
+
+def _count_loc(filepath: Path) -> dict:
+    """Count lines of code, blanks, comments."""
+    try:
+        text = filepath.read_text(encoding='utf-8', errors='ignore')
+    except (OSError, UnicodeError, PermissionError):
+        return {"total": 0, "code": 0, "blank": 0, "comment": 0}
+    return _loc_from_text(text, filepath.suffix.lower())
 
 
 # ── Main analysis ───────────────────────────────────────────────────
@@ -325,15 +329,19 @@ def analyze(project_root: str, files: 'list[SourceFile] | None' = None, context:
         total_comment = total_comment_ref[0]
         total_bytes_read = total_bytes_ref[0]
     else:
+        total_bytes_ref = [0]
         _analyze_from_walk(
             root, file_results, code_exts, warnings,
             total_loc_ref := [0], total_code_ref := [0],
             total_blank_ref := [0], total_comment_ref := [0],
+            context=context, max_file_bytes=max_file_bytes,
+            total_bytes=total_bytes_ref,
         )
         total_loc = total_loc_ref[0]
         total_code = total_code_ref[0]
         total_blank = total_blank_ref[0]
         total_comment = total_comment_ref[0]
+        total_bytes_read = total_bytes_ref[0]
 
     file_results.sort(key=lambda x: -(x["complexity"] or 0))
     complex_files = [f for f in file_results if (f["complexity"] or 0) > 20][:15]
@@ -383,6 +391,68 @@ def analyze(project_root: str, files: 'list[SourceFile] | None' = None, context:
     }
 
 
+def _assign_cx_fingerprints(callables: list[dict], rel: str) -> None:
+    for c in callables:
+        c["fingerprint"] = _make_cx_fingerprint(
+            c["name"], rel, c["line"], c["complexity"])
+
+
+def _evaluate_code(code: str, ext: str, rel: str) -> tuple[dict, dict]:
+    """Analyze one file from text already read (single read, single decode)."""
+    loc = _loc_from_text(code, ext)
+    per_func: list[dict] = []
+    if ext == '.py':
+        complexity_val = _python_cyclomatic(code)
+        method = "ast" if complexity_val >= 0 else "ast_parse_error"
+        if complexity_val < 0:
+            complexity_val = _regex_complexity(code, ext)
+        per_func = _per_function_complexity(code, rel)
+        _assign_cx_fingerprints(per_func, rel)
+    elif ext in ('.js', '.mjs', '.cjs', '.ts', '.tsx'):
+        # Try tree-sitter first, fall back to regex
+        ts_cc = _try_ts_complexity(code, ext)
+        if ts_cc is not None:
+            complexity_val = ts_cc
+            method = "tree_sitter"
+            per_func = _try_ts_per_func(code, ext)
+            _assign_cx_fingerprints(per_func, rel)
+        else:
+            complexity_val = _regex_complexity(code, ext)
+            method = "regex_estimated"
+            per_func = []
+    else:
+        complexity_val = _regex_complexity(code, ext)
+        method = "regex_estimated"
+        per_func = []
+
+    entry = {
+        "file": rel,
+        "loc": loc["code"],
+        "total": loc["total"],
+        "complexity": complexity_val,
+        "comment_ratio": round(loc["comment"] / max(loc["total"], 1), 2),
+        "method": method,
+        "callables": per_func,
+        "callable_count": len(per_func),
+        "max_callable_complexity": max((c["complexity"] for c in per_func), default=0),
+    }
+    return loc, entry
+
+
+def _accumulate_loc(loc: dict, total_loc: list[int], total_code: list[int],
+                    total_blank: list[int], total_comment: list[int]) -> None:
+    total_loc[0] += loc["total"]
+    total_code[0] += loc["code"]
+    total_blank[0] += loc["blank"]
+    total_comment[0] += loc["comment"]
+
+
+def _skip_parts(rel_parts: tuple[str, ...], skip_dirs: set[str]) -> bool:
+    if any(p.startswith('.') for p in rel_parts):
+        return True
+    return any(s in skip_dirs for s in rel_parts)
+
+
 def _analyze_from_inventory(
     files: 'list[SourceFile]',
     root: Path,
@@ -407,9 +477,7 @@ def _analyze_from_inventory(
             context.checkpoint()
         if sf.ext not in code_exts:
             continue
-        if any(p.startswith('.') for p in Path(sf.relative).parts):
-            continue
-        if any(s in Path(sf.relative).parts for s in skip_dirs):
+        if _skip_parts(Path(sf.relative).parts, skip_dirs):
             continue
 
         f_path = sf.path
@@ -422,12 +490,6 @@ def _analyze_from_inventory(
                 "skip_reason": f"file too large (>{max_file_bytes}B)",
             })
             continue
-
-        loc = _count_loc(f_path)
-        total_loc[0] += loc["total"]
-        total_code[0] += loc["code"]
-        total_blank[0] += loc["blank"]
-        total_comment[0] += loc["comment"]
 
         try:
             code = f_path.read_text(encoding='utf-8', errors='ignore')
@@ -444,40 +506,9 @@ def _analyze_from_inventory(
             })
             continue
 
-        ext = sf.ext
-        if ext == '.py':
-            complexity_val = _python_cyclomatic(code)
-            method = "ast" if complexity_val >= 0 else "ast_parse_error"
-            if complexity_val < 0:
-                complexity_val = _regex_complexity(code, ext)
-            per_func = _per_function_complexity(code)
-        elif ext in ('.js', '.mjs', '.cjs', '.ts', '.tsx'):
-            # Try tree-sitter first, fall back to regex
-            ts_cc = _try_ts_complexity(code, ext)
-            if ts_cc is not None:
-                complexity_val = ts_cc
-                method = "tree_sitter"
-                per_func = _try_ts_per_func(code, ext)
-            else:
-                complexity_val = _regex_complexity(code, ext)
-                method = "regex_estimated"
-                per_func = []
-        else:
-            complexity_val = _regex_complexity(code, ext)
-            method = "regex_estimated"
-            per_func = []
-
-        file_results.append({
-            "file": rel,
-            "loc": loc["code"],
-            "total": loc["total"],
-            "complexity": complexity_val,
-            "comment_ratio": round(loc["comment"] / max(loc["total"], 1), 2),
-            "method": method,
-            "callables": per_func,
-            "callable_count": len(per_func),
-            "max_callable_complexity": max((c["complexity"] for c in per_func), default=0),
-        })
+        loc, entry = _evaluate_code(code, sf.ext, rel)
+        _accumulate_loc(loc, total_loc, total_code, total_blank, total_comment)
+        file_results.append(entry)
 
 
 def _analyze_from_walk(
@@ -489,81 +520,66 @@ def _analyze_from_walk(
     total_code: list[int],
     total_blank: list[int],
     total_comment: list[int],
+    context: 'ScanContext | None' = None,
+    max_file_bytes: int = 500_000,
+    total_bytes: list[int] | None = None,
 ) -> None:
-    """Legacy walk-based complexity analysis (backward compat)."""
+    """Walk-based complexity analysis (backward compat for files=None)."""
+    import os
     skip_dirs = {'node_modules', '__pycache__', '.git', 'build', 'dist', 'venv',
                  '.venv', 'target', '.gradle', '.idea', 'vendor'}
 
-    for f in root.rglob("*"):
-        if not f.is_file():
-            continue
-        if f.suffix.lower() not in code_exts:
-            continue
-        if any(p.startswith('.') for p in f.parts):
-            continue
-        if any(s in f.parts for s in skip_dirs):
-            continue
+    for dirpath, dirnames, filenames in os.walk(root, followlinks=False):
+        dirnames[:] = sorted(
+            d for d in dirnames
+            if d not in skip_dirs and not d.startswith('.')
+            and not (Path(dirpath) / d).is_symlink()
+        )
+        for fname in sorted(filenames):
+            if fname.startswith('.'):
+                continue
+            f = Path(dirpath) / fname
+            if f.is_symlink() or not f.is_file():
+                continue
+            ext = f.suffix.lower()
+            if ext not in code_exts:
+                continue
+            if context:
+                context.checkpoint()
+            rel = f.relative_to(root).as_posix()
 
-        rel = str(f.relative_to(root))
+            try:
+                st = f.stat()
+            except OSError:
+                warnings.append({
+                    "file": rel, "module": "complexity",
+                    "error": "Cannot stat file",
+                })
+                continue
+            if st.st_size > max_file_bytes:
+                file_results.append({
+                    "file": rel, "loc": 0, "total": 0, "complexity": None,
+                    "comment_ratio": 0, "method": "skipped",
+                    "skip_reason": f"file too large (>{max_file_bytes})",
+                })
+                continue
 
-        if f.stat().st_size > 500_000:  # legacy walk path uses default
-            file_results.append({
-                "file": rel, "loc": 0, "total": 0, "complexity": None,
-                "comment_ratio": 0, "method": "skipped",
-                "skip_reason": f"file too large (>{500_000})",
-            })
-            continue
+            try:
+                code = f.read_text(encoding='utf-8', errors='ignore')
+            except Exception as e:
+                warnings.append({
+                    "file": rel, "module": "complexity",
+                    "error": f"Cannot read file: {e}",
+                })
+                file_results.append({
+                    "file": rel, "loc": 0, "total": 0, "complexity": None,
+                    "comment_ratio": 0, "method": "skipped",
+                    "skip_reason": "unreadable",
+                })
+                continue
 
-        loc = _count_loc(f)
-        total_loc[0] += loc["total"]
-        total_code[0] += loc["code"]
-        total_blank[0] += loc["blank"]
-        total_comment[0] += loc["comment"]
-
-        try:
-            code = f.read_text(encoding='utf-8', errors='ignore')
-        except Exception as e:
-            warnings.append({
-                "file": rel, "module": "complexity",
-                "error": f"Cannot read file: {e}",
-            })
-            file_results.append({
-                "file": rel, "loc": 0, "total": 0, "complexity": None,
-                "comment_ratio": 0, "method": "skipped",
-                "skip_reason": "unreadable",
-            })
-            continue
-
-        ext = f.suffix.lower()
-        if ext == '.py':
-            complexity_val = _python_cyclomatic(code)
-            method = "ast" if complexity_val >= 0 else "ast_parse_error"
-            if complexity_val < 0:
-                complexity_val = _regex_complexity(code, ext)
-            per_func = _per_function_complexity(code)
-        elif ext in ('.js', '.mjs', '.cjs', '.ts', '.tsx'):
-            ts_cc = _try_ts_complexity(code, ext)
-            if ts_cc is not None:
-                complexity_val = ts_cc
-                method = "tree_sitter"
-                per_func = _try_ts_per_func(code, ext)
-            else:
-                complexity_val = _regex_complexity(code, ext)
-                method = "regex_estimated"
-                per_func = []
-        else:
-            complexity_val = _regex_complexity(code, ext)
-            method = "regex_estimated"
-            per_func = []
-
-        file_results.append({
-            "file": rel,
-            "loc": loc["code"],
-            "total": loc["total"],
-            "complexity": complexity_val,
-            "comment_ratio": round(loc["comment"] / max(loc["total"], 1), 2),
-            "method": method,
-            "callables": per_func,
-            "callable_count": len(per_func),
-            "max_callable_complexity": max((c["complexity"] for c in per_func), default=0),
-        })
+            loc, entry = _evaluate_code(code, ext, rel)
+            _accumulate_loc(loc, total_loc, total_code, total_blank, total_comment)
+            if total_bytes is not None:
+                total_bytes[0] += st.st_size
+            file_results.append(entry)

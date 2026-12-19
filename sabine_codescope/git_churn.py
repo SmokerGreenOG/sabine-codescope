@@ -1,8 +1,16 @@
 """
 Git churn analysis — identifies risky/hot files based on change frequency.
 Uses git CLI via subprocess. P0.11: cancellable via ScanContext.
+
+Reliability notes (v2.3):
+- Git failures produce explicit warnings instead of silently returning zeros
+  (empty repositories are common and reported per-command).
+- Dotfiles/paths in .github etc. are included in churn counts.
+- UTF-8 decoding with replacement avoids Windows locale crashes.
+- core.quotepath=false keeps non-ASCII paths readable.
 Signed: SmokerGreenOG | Sabine Core Tools Suite
 """
+import re
 import subprocess
 import time
 from pathlib import Path
@@ -20,20 +28,26 @@ def analyze(project_root: str, days: int = 90,
 
     Args:
         project_root: Path to the project root.
-        days: Analysis window in days.
+        days: Analysis window in days (>= 0).
         context: Optional ScanContext for cooperative cancellation.
 
     Returns:
         {"hot_files": [...], "churn_rate": float, "risk_score": int, ...}
 
     Raises:
-        RuntimeError: If the project root is not a git repository.
+        RuntimeError: If the project root is not a git repository, git is not
+            installed, or a git command times out.
+        ValueError: If days is negative.
         ScanCancelledError: If the scan context is cancelled.
         ScanTimeoutError: If the scan context deadline is exceeded.
     """
     root = Path(project_root)
     if not (root / ".git").exists():
         raise RuntimeError("Not a git repository")
+    if days < 0:
+        raise ValueError("days must be >= 0")
+
+    warnings: list[dict] = []
 
     # P0.15: Cooperative git — communicate() in a loop to drain pipes.
     # Using poll() without reading stdout/stderr causes deadlocks when
@@ -43,11 +57,16 @@ def analyze(project_root: str, days: int = 90,
         if context:
             context.checkpoint()
 
-        proc = subprocess.Popen(
-            ["git"] + args, cwd=root,
-            stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-            text=True,
-        )
+        try:
+            proc = subprocess.Popen(
+                ["git", "-c", "core.quotepath=false"] + args, cwd=str(root),
+                stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                text=True, encoding="utf-8", errors="replace",
+            )
+        except FileNotFoundError as exc:
+            raise RuntimeError(
+                "git executable not found; install Git to enable git churn analysis"
+            ) from exc
 
         deadline = time.monotonic() + timeout_s
         stdout = ""
@@ -68,6 +87,13 @@ def analyze(project_root: str, days: int = 90,
                     continue  # still running, pipes have been drained
 
             if proc.returncode != 0:
+                err_lines = (stderr or "").strip().splitlines()
+                detail = err_lines[-1][:200] if err_lines else f"exit code {proc.returncode}"
+                warnings.append({
+                    "module": "git_churn",
+                    "command": "git " + " ".join(args[:2]),
+                    "error": detail,
+                })
                 return ""
             return stdout.strip() if stdout else ""
 
@@ -81,12 +107,12 @@ def analyze(project_root: str, days: int = 90,
 
     since = (datetime.now() - timedelta(days=days)).strftime("%Y-%m-%d")
 
-    # Most changed files (churn)
+    # Most changed files (churn). Dotfiles (.gitignore, .github/...) count too.
     output = _git(["log", f"--since={since}", "--pretty=format:", "--name-only"])
     file_changes = defaultdict(int)
     for line in output.split('\n'):
         line = line.strip()
-        if line and not line.startswith('.'):
+        if line:
             file_changes[line] += 1
 
     hot_files = sorted(file_changes.items(), key=lambda x: -x[1])[:20]
@@ -108,7 +134,6 @@ def analyze(project_root: str, days: int = 90,
     diff_output = _git(["log", f"--since={since}", "--shortstat"])
     total_insertions = 0
     total_deletions = 0
-    import re
     for line in diff_output.split('\n'):
         m_ins = re.search(r'(\d+) insertion', line)
         m_del = re.search(r'(\d+) deletion', line)
@@ -144,4 +169,5 @@ def analyze(project_root: str, days: int = 90,
         "insertions": total_insertions,
         "deletions": total_deletions,
         "period_days": days,
+        "warnings": warnings,
     }

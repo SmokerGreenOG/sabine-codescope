@@ -49,8 +49,24 @@ def load_suppressions(project_root: str | Path) -> dict[str, dict]:
         # Simple YAML-like parsing (no PyYAML dependency)
         text = path.read_text(encoding="utf-8", errors="ignore")
         return _parse_simple_yaml_suppressions(text)
+    except (PermissionError, OSError):
+        raise
     except Exception:
         return {}
+
+
+def _yaml_unquote(raw: str) -> str:
+    """Parse a simple single/double-quoted or plain YAML scalar."""
+    v = raw.strip()
+    if len(v) >= 2 and v[0] == v[-1] and v[0] in ('"', "'"):
+        quote = v[0]
+        v = v[1:-1]
+        if quote == '"':
+            v = (v.replace("\\\\", "\x00").replace('\\"', '"')
+                  .replace("\\n", "\n").replace("\x00", "\\"))
+        else:
+            v = v.replace("''", "'")
+    return v
 
 
 def _parse_simple_yaml_suppressions(text: str) -> dict[str, dict]:
@@ -84,7 +100,7 @@ def _parse_simple_yaml_suppressions(text: str) -> dict[str, dict]:
                 fp = current.pop("fingerprint")
                 result[fp] = dict(current)
             current = {}
-            val = stripped.split(":", 1)[1].strip().strip('"').strip("'")
+            val = _yaml_unquote(stripped.split(":", 1)[1])
             current["fingerprint"] = val
             continue
 
@@ -92,7 +108,7 @@ def _parse_simple_yaml_suppressions(text: str) -> dict[str, dict]:
         if ":" in stripped and not stripped.startswith("-") and not stripped.startswith("#"):
             key, _, val = stripped.partition(":")
             key = key.strip()
-            val = val.strip().strip('"').strip("'")
+            val = _yaml_unquote(val)
             if key and val:
                 current[key] = val
 
@@ -118,12 +134,38 @@ def save_suppressions(project_root: str | Path, suppressions: dict[str, dict]) -
     ]
 
     for fp, meta in sorted(suppressions.items(), key=lambda x: x[0]):
-        lines.append(f'  - fingerprint: "{fp}"')
+        lines.append(f'  - fingerprint: "{_yaml_escape(fp)}"')
         for key in ("reason", "author", "date", "category", "file", "symbol"):
             if key in meta and meta[key]:
-                lines.append(f'    {key}: "{meta[key]}"')
+                lines.append(f'    {key}: "{_yaml_escape(meta[key])}"')
 
-    path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    _atomic_write_text(path, "\n".join(lines) + "\n")
+
+
+def _yaml_escape(value) -> str:
+    """Escape a scalar for a double-quoted YAML string on one line."""
+    s = str(value)
+    return (s.replace("\\", "\\\\").replace('"', '\\"')
+             .replace("\r", " ").replace("\n", " "))
+
+
+def _atomic_write_text(path: Path, text: str) -> None:
+    """Write text atomically (temp file in same dir + os.replace)."""
+    import tempfile
+
+    fd, tmp = tempfile.mkstemp(prefix=path.name + ".", suffix=".tmp", dir=str(path.parent))
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8", newline="") as fh:
+            fh.write(text)
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(tmp, path)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
 
 
 def add_suppression(

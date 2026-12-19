@@ -1,16 +1,14 @@
 """
 Tree-sitter language parsers — optional JS/TS/Python AST parsing.
 
-**OPTIONAL MODULE — 0% test coverage by design.**
 Tree-sitter (`tree-sitter`, `tree-sitter-python`, `tree-sitter-javascript`,
-`tree-sitter-typescript`) is an optional extra dependency not included in
-the base install. Parsing falls back to regex when tree-sitter is absent.
+`tree-sitter-typescript`) is an optional extra dependency. Parsing falls back
+to regex when tree-sitter is absent or incompatible.
 
-This module is NOT covered by the test suite because:
-1. Tree-sitter packages are not part of the mandatory dependency chain.
-2. Installing them requires platform-specific native compilation.
-3. All public functions gracefully return None/[] when unavailable.
-
+Version compatibility: modern tree-sitter (>=0.25) returns a PyCapsule from
+``language()`` and requires ``tree_sitter.Language(capsule)``; older releases
+return a Language object directly. Both are normalized here, and parser
+construction tries the constructor argument first.
 To enable: `pip install tree-sitter tree-sitter-python tree-sitter-javascript tree-sitter-typescript`
 
 Signed: SmokerGreenOG | Sabine Core Tools Suite
@@ -26,6 +24,38 @@ _TS_AVAILABLE = False
 _TS_LANGUAGES: dict[str, Any] = {}
 
 
+def _wrap_language(raw: Any) -> Any:
+    """Normalize a language pointer/capsule/Language across tree-sitter versions."""
+    try:
+        import tree_sitter
+        language_cls = getattr(tree_sitter, "Language", None)
+        if language_cls is None:
+            return raw
+        try:
+            return language_cls(raw)
+        except Exception:
+            return raw
+    except ImportError:
+        return raw
+
+
+def _build_parser(lang: Any):
+    """Create a Parser for a language across old and new tree-sitter releases."""
+    import tree_sitter
+    try:
+        return tree_sitter.Parser(lang)
+    except Exception:
+        parser = tree_sitter.Parser()
+        if hasattr(parser, "set_language"):
+            try:
+                parser.set_language(lang)
+                return parser
+            except Exception:
+                pass
+        parser.language = lang
+        return parser
+
+
 def _init_tree_sitter() -> None:
     """Lazy-initialize tree-sitter. Called once on first use."""
     global _TS_AVAILABLE, _TS_LANGUAGES
@@ -38,15 +68,15 @@ def _init_tree_sitter() -> None:
         import tree_sitter_typescript as tsts
 
         _TS_LANGUAGES = {
-            ".py": tspy.language(),
-            ".js": tsjs.language(),
-            ".mjs": tsjs.language(),
-            ".cjs": tsjs.language(),
-            ".ts": tsts.language_typescript(),
-            ".tsx": tsts.language_tsx(),
+            ".py": _wrap_language(tspy.language()),
+            ".js": _wrap_language(tsjs.language()),
+            ".mjs": _wrap_language(tsjs.language()),
+            ".cjs": _wrap_language(tsjs.language()),
+            ".ts": _wrap_language(tsts.language_typescript()),
+            ".tsx": _wrap_language(tsts.language_tsx()),
         }
         _TS_AVAILABLE = True
-    except ImportError:
+    except Exception:
         _TS_AVAILABLE = False
 
 
@@ -54,6 +84,23 @@ def is_available() -> bool:
     """Check if tree-sitter is installed and usable."""
     _init_tree_sitter()
     return _TS_AVAILABLE
+
+
+def _parse_tree(code: str, ext: str):
+    """Parse source text into a tree-sitter tree, or None when unavailable."""
+    _init_tree_sitter()
+    if not _TS_AVAILABLE:
+        return None
+
+    lang = _TS_LANGUAGES.get(ext)
+    if lang is None:
+        return None
+
+    try:
+        parser = _build_parser(lang)
+        return parser.parse(code.encode("utf-8"))
+    except Exception:
+        return None
 
 
 # ── Complexity analysis ─────────────────────────────────────────────
@@ -64,19 +111,8 @@ def ts_cyclomatic_complexity(code: str, ext: str) -> int | None:
 
     Returns None if tree-sitter is unavailable or parsing fails.
     """
-    _init_tree_sitter()
-    if not _TS_AVAILABLE:
-        return None
-
-    lang = _TS_LANGUAGES.get(ext)
-    if lang is None:
-        return None
-
-    try:
-        import tree_sitter
-        parser = tree_sitter.Parser(lang)
-        tree = parser.parse(code.encode("utf-8"))
-    except Exception:
+    tree = _parse_tree(code, ext)
+    if tree is None:
         return None
 
     # Branch-counting node types (language-agnostic)
@@ -112,33 +148,21 @@ def ts_per_function_complexity(code: str, ext: str) -> list[dict]:
     Returns list of {name, line, complexity, kind, grade} dicts.
     Empty list if tree-sitter unavailable.
     """
-    _init_tree_sitter()
-    if not _TS_AVAILABLE:
-        return []
-
-    lang = _TS_LANGUAGES.get(ext)
-    if lang is None:
-        return []
-
-    try:
-        import tree_sitter
-        parser = tree_sitter.Parser(lang)
-        tree = parser.parse(code.encode("utf-8"))
-    except Exception:
+    tree = _parse_tree(code, ext)
+    if tree is None:
         return []
 
     results: list[dict] = []
 
     # Function definition node types per language
-    func_types_js = {"function_declaration", "function_expression",
-                     "arrow_function", "method_definition"}
-    func_types_ts = func_types_js | {"method_signature"}
-
-    func_types: set[str]
-    if ext in (".ts", ".tsx"):
-        func_types = func_types_ts
+    if ext == ".py":
+        func_types: set[str] = {"function_definition"}
+    elif ext in (".ts", ".tsx"):
+        func_types = {"function_declaration", "function_expression",
+                      "arrow_function", "method_definition", "method_signature"}
     else:
-        func_types = func_types_js
+        func_types = {"function_declaration", "function_expression",
+                      "arrow_function", "method_definition"}
 
     def _visit(node) -> None:
         if node.type in func_types:
@@ -148,8 +172,7 @@ def ts_per_function_complexity(code: str, ext: str) -> list[dict]:
 
             # Compute complexity for this function's subtree
             cc = _compute_node_complexity(node)
-            grade = "low" if cc <= 5 else "moderate" if cc <= 10 else \
-                    "high" if cc <= 20 else "very_high" if cc <= 50 else "extreme"
+            grade = _grade(cc)
 
             results.append({
                 "name": name,
@@ -167,6 +190,18 @@ def ts_per_function_complexity(code: str, ext: str) -> list[dict]:
     return results
 
 
+def _grade(cc: int) -> str:
+    if cc <= 5:
+        return "low"
+    if cc <= 10:
+        return "moderate"
+    if cc <= 20:
+        return "high"
+    if cc <= 50:
+        return "very_high"
+    return "extreme"
+
+
 def _compute_node_complexity(node) -> int:
     """Compute cyclomatic complexity for a subtree."""
     branch_types = {
@@ -177,15 +212,15 @@ def _compute_node_complexity(node) -> int:
 
     cc = 1
 
-    def _count(node) -> None:
+    def _count(n) -> None:
         nonlocal cc
-        if node.type in branch_types:
+        if n.type in branch_types:
             cc += 1
-        if node.type == "binary_expression":
-            op = node.child_by_field_name("operator")
+        if n.type == "binary_expression":
+            op = n.child_by_field_name("operator")
             if op and op.type in ("&&", "||"):
                 cc += 1
-        for child in node.children:
+        for child in n.children:
             _count(child)
 
     _count(node)
@@ -201,30 +236,22 @@ def ts_extract_definitions(code: str, ext: str) -> dict[str, list[dict]]:
     Returns: {"functions": [...], "classes": [...]}
     Each: {"name": str, "line": int}
     """
-    _init_tree_sitter()
-    if not _TS_AVAILABLE:
-        return {"functions": [], "classes": []}
-
-    lang = _TS_LANGUAGES.get(ext)
-    if lang is None:
-        return {"functions": [], "classes": []}
-
-    try:
-        import tree_sitter
-        parser = tree_sitter.Parser(lang)
-        tree = parser.parse(code.encode("utf-8"))
-    except Exception:
+    tree = _parse_tree(code, ext)
+    if tree is None:
         return {"functions": [], "classes": []}
 
     funcs = []
     classes = []
 
-    func_types = {"function_declaration", "function_expression",
-                  "arrow_function", "method_definition"}
-    if ext in (".ts", ".tsx"):
-        func_types.add("method_signature")
-
-    class_types = {"class_declaration", "class_expression"}
+    if ext == ".py":
+        func_types = {"function_definition"}
+        class_types = {"class_definition"}
+    else:
+        func_types = {"function_declaration", "function_expression",
+                      "arrow_function", "method_definition"}
+        if ext in (".ts", ".tsx"):
+            func_types.add("method_signature")
+        class_types = {"class_declaration", "class_expression"}
 
     def _visit(node) -> None:
         name_node = node.child_by_field_name("name")

@@ -1,5 +1,18 @@
 # Changelog
 
+## [2.3.0.post17] — 2026-12-19
+
+### Reliability, accuracy and test coverage (post17)
+
+- **Tests**: 15 new module test files added (`test_<module>_extra.py`); suite now 256 passed, 2 skipped (Windows permission tests), total coverage 96%
+- **Inventory**: `.github` directories are no longer skipped as `.git`; symlink, permission, byte-budget and hidden-file paths covered by tests
+- **Dependencies**: relative Python imports (`from .helper`, `from ..parent`) now resolve to the package instead of producing bogus external edges; `submodule`/`absolute` patterns no longer fire on relative imports
+- **Security**: active-risk recomputation keeps `risk=UNKNOWN` when files could not be read instead of downgrading to `LOW`
+- **Health**: grade bands A+/A/B/C and documentation weights verified; report/terminal/JSON/SARIF output covered
+- **Git churn**: real temporary-repository tests cover churn rate, bug rate, risk scoring and author counts
+- **Wrapper/plugin**: cancellation, timeout, partial/failed status mapping, policy validation and cleanup paths covered
+- **Version**: package, plugin fallback and wrapper fallback bumped to `2.3.0.post17`
+
 ## [2.3.0.post13] — 2026-07-21
 
 ### P0 Execution Identity + Permission Safety (post13)

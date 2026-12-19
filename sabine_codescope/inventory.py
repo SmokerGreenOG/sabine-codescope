@@ -4,11 +4,15 @@ Central file inventory — one walk, one truth.
 Phase 1 of deterministic scan: every analyzer receives the same immutable
 FileInventory. No module independently rescans the project tree.
 
+v2.3-r5 — Symlink/junction hardening, real-file-first ordering, no resolve()
+          per regular file when symlinks are not followed.
 Signed: SmokerGreenOG | Sabine Core Tools Suite
 """
 from __future__ import annotations
 
 import os
+import stat as _stat
+from collections import deque
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Optional
@@ -47,7 +51,7 @@ _EXT_LANG: dict[str, str] = {
 @dataclass(slots=True)
 class SourceFile:
     """A source file included in the scan."""
-    path: Path               # absolute resolved path
+    path: Path               # absolute path (symlink target resolved when followed)
     relative: str            # relative to project root (POSIX separators)
     ext: str                 # lowercase extension, e.g. '.py'
     language: str            # detected language name, or '' if unknown
@@ -67,12 +71,14 @@ class SkipReason:
     """Structured reason codes for skipped files."""
     IGNORED = "ignored"                    # matched skip-dir or dot-prefix
     TOO_LARGE = "too_large"                # exceeds max_file_bytes or max_total_bytes
-    SYMLINK = "symlink"                    # symlink with follow_symlinks=False
+    SYMLINK = "symlink"                    # symlink/junction with follow_symlinks=False
     PERMISSION_DENIED = "permission_denied" # cannot stat or read
     OUTSIDE_ROOT = "outside_root"          # symlink resolves outside project
     UNSUPPORTED = "unsupported_language"   # extension not recognized
     HIDDEN = "hidden"                      # dot-prefixed file (non-.env)
     DUPLICATE_SYMLINK = "duplicate_symlink" # P0.2: symlink target already visited
+    BROKEN_SYMLINK = "broken_symlink"      # link target missing/unreadable
+    NOT_REGULAR = "not_regular"            # special file (socket, FIFO, device)
 
 
 # ── Main collection function ────────────────────────────────────────
@@ -91,7 +97,7 @@ def collect_project_files(
     - max_files: hard stop; marks inventory as truncated
     - max_total_bytes: skips files beyond cumulative limit
     - max_file_bytes: skips individual oversized files
-    - follow_symlinks: skips symlinks when False
+    - follow_symlinks: skips symlinks/junctions when False
 
     Args:
         root: Resolved absolute path to the project root.
@@ -121,7 +127,7 @@ def collect_project_files(
 
     # Walk the root directory entries
     try:
-        entries = sorted(os.scandir(root), key=lambda e: (not e.is_dir(), e.is_symlink(), e.name))
+        entries = sorted(os.scandir(root), key=_entry_sort_key)
     except PermissionError:
         # P0.8: Report permission error as partial scan (not empty project)
         return FileInventory(
@@ -132,11 +138,16 @@ def collect_project_files(
         )
 
     # P0.8: Iterative walk — use explicit stack to avoid RecursionError
-    # on deeply nested directories.
+    # on deeply nested directories. Link-like entries are deferred so real
+    # files are always registered first; a link never shadows its target.
     stack: list[os.DirEntry] = list(reversed(entries))
-    while stack and not state._files_limit_reached():
-        entry = stack.pop()
-        _process_entry(entry, state, stack)
+    while not state._files_limit_reached():
+        if stack:
+            _process_entry(stack.pop(), state, stack)
+        elif state.deferred:
+            _process_entry(state.deferred.popleft(), state, stack, deferred_pass=True)
+        else:
+            break
 
     return FileInventory(
         root=root,
@@ -173,6 +184,8 @@ class _CollectState:
         self.errors: list[str] = []  # P0.14: non-fatal errors during walk
         # P0.2: Track resolved targets to detect symlink cycles/duplicates
         self.visited_targets: set[str] = set()
+        # Link-like entries processed after the real tree
+        self.deferred: deque = deque()
         # P0 R5: Counter for periodic checkpoint
         self._checkpoint_counter = 0
 
@@ -183,10 +196,54 @@ class _CollectState:
         return False
 
 
+# ── Link detection ──────────────────────────────────────────────────
+
+def _is_link_like(entry: os.DirEntry) -> bool:
+    """True for symlinks and Windows junctions/reparse-point directories.
+
+    Python versions without DirEntry.is_junction/os.path.isjunction fall back
+    to the Windows reparse-point attribute so junctions cannot smuggle the
+    walk outside the project root.
+    """
+    try:
+        if entry.is_symlink():
+            return True
+    except OSError:
+        return False
+    is_junction = getattr(entry, "is_junction", None)
+    if callable(is_junction):
+        try:
+            if is_junction():
+                return True
+        except OSError:
+            pass
+    if os.name == "nt":
+        try:
+            st = entry.stat(follow_symlinks=False)
+        except OSError:
+            return False
+        attrs = getattr(st, "st_file_attributes", 0)
+        reparse = getattr(_stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400)
+        if attrs & reparse:
+            return True
+    return False
+
+
+def _entry_sort_key(entry: os.DirEntry):
+    """Real directories, then real files, then link-like entries."""
+    link = _is_link_like(entry)
+    try:
+        is_dir = entry.is_dir(follow_symlinks=False)
+    except OSError:
+        is_dir = False
+    return (link, not is_dir, entry.name)
+
+
 # ── Iterative processor ─────────────────────────────────────────────
 
 
-def _process_entry(entry: os.DirEntry, state: _CollectState, stack: list) -> None:
+def _process_entry(entry: os.DirEntry, state: _CollectState, stack: list,
+                   deferred_pass: bool = False) -> None:
     """Process a single filesystem entry: file, directory, or symlink.
 
     P0.8: Iterative — directories push children onto ``stack`` instead
@@ -211,41 +268,63 @@ def _process_entry(entry: os.DirEntry, state: _CollectState, stack: list) -> Non
     if name.startswith('.'):
         if name == '.env' and state.include_hidden:
             pass  # allow .env through when explicitly requested
-        elif entry.is_dir():
-            if name in SKIP_DIRS or name.startswith('.git'):
+        elif entry.is_dir(follow_symlinks=False) and not _is_link_like(entry):
+            if name == '.git' or name in SKIP_DIRS:
                 return  # silently skip known tool dirs
             # Allow walking unknown dot-dirs (e.g. .github)
         else:
             return  # skip dot-files (except .env)
 
-    # ── Symlink guard (MUST be checked BEFORE is_dir/is_file) ─────
-    if entry.is_symlink():
+    # ── Symlink/junction guard (MUST be checked BEFORE is_dir/is_file) ──
+    if _is_link_like(entry):
         if not state.follow_symlinks:
             state.skipped.append(SkippedFile(relative=rel, reason=SkipReason.SYMLINK))
             return
-        # When following symlinks: verify target stays within root
+        # When following links: verify target stays within root
         try:
             target = Path(entry.path).resolve()
             if not _is_within_root(target, state.root):
                 state.skipped.append(SkippedFile(relative=rel, reason=SkipReason.OUTSIDE_ROOT))
                 return
-            # P0.2: Detect duplicate/cyclic symlinks by tracking resolved targets
-            target_key = str(target)
+            if not target.exists():
+                state.skipped.append(SkippedFile(relative=rel, reason=SkipReason.BROKEN_SYMLINK))
+                return
+            # P0.2: Detect duplicate/cyclic links by tracking resolved targets
+            target_key = os.path.normcase(str(target))
             if target_key in state.visited_targets:
                 state.skipped.append(SkippedFile(relative=rel, reason=SkipReason.DUPLICATE_SYMLINK))
                 return
-            state.visited_targets.add(target_key)
         except (OSError, RuntimeError):
             state.skipped.append(SkippedFile(relative=rel, reason=SkipReason.PERMISSION_DENIED))
             return
+        if not deferred_pass:
+            # Defer: real files register their targets first.
+            state.deferred.append(entry)
+            return
+        # Deferred pass: expand the link target under the link's path.
+        if entry.is_dir():
+            if name in SKIP_DIRS:
+                return
+            state.visited_targets.add(target_key)
+            try:
+                children = sorted(os.scandir(entry.path), key=_entry_sort_key)
+            except (PermissionError, OSError):
+                state.skipped.append(SkippedFile(relative=rel, reason=SkipReason.PERMISSION_DENIED))
+                state.truncated = True
+                state.errors.append(f"Permission denied reading directory: {rel}")
+                return
+            stack.extend(reversed(list(children)))
+            return
+        # File link: fall through to regular-file handling below (stat follows
+        # the link and the resolved target is deduplicated there).
+    # (non-link entries continue to the directory/file branches)
 
     # ── Directories: push children onto stack (iterative) ──────────
-    if entry.is_dir():
+    if entry.is_dir(follow_symlinks=False):
         if name in SKIP_DIRS:
             return
         try:
-            children = sorted(os.scandir(entry.path),
-                            key=lambda e: (not e.is_dir(), e.is_symlink(), e.name))
+            children = sorted(os.scandir(entry.path), key=_entry_sort_key)
         except (PermissionError, OSError):
             # P0.14: Inaccessible subdirectory → inventory is incomplete.
             # A permission-denied directory means we cannot guarantee
@@ -261,34 +340,37 @@ def _process_entry(entry: os.DirEntry, state: _CollectState, stack: list) -> Non
     # ── It's a file ──────────────────────────────────────────────
     state.total_discovered += 1
 
-    # Symlink check
-    if not state.follow_symlinks and entry.is_symlink():
-        state.skipped.append(SkippedFile(relative=rel, reason=SkipReason.SYMLINK))
-        return
-
-    # Ensure it's a regular file (handles broken symlinks etc.)
+    # Ensure it's a regular file (handles broken links, sockets, devices)
     try:
-        if not entry.is_file():
+        # Link-like entries only reach here in the deferred pass, where the
+        # target was already validated to exist inside the root.
+        if not entry.is_file(follow_symlinks=deferred_pass):
+            state.skipped.append(SkippedFile(relative=rel, reason=SkipReason.NOT_REGULAR))
             return
     except OSError:
         state.skipped.append(SkippedFile(relative=rel, reason=SkipReason.PERMISSION_DENIED))
         return
 
-    # P0.4 R4: Realpath dedup for ALL files (not just symlink targets)
-    # Resolve to real path and skip if already visited via another route.
+    # P0.4 R4 / P0.2: Dedup for links that were followed earlier (deferred
+    # entries) — the link path is recorded, its target was validated above.
     try:
-        real = Path(entry.path).resolve()
-        real_key = str(real)
+        if state.follow_symlinks:
+            real = Path(entry.path).resolve()
+        else:
+            real = Path(entry.path)
+    except (OSError, RuntimeError):
+        real = Path(entry.path)
+
+    if state.follow_symlinks:
+        real_key = os.path.normcase(str(real))
         if real_key in state.visited_targets:
             state.skipped.append(SkippedFile(relative=rel, reason=SkipReason.DUPLICATE_SYMLINK))
             return
         state.visited_targets.add(real_key)
-    except (OSError, RuntimeError):
-        pass  # can't resolve — proceed anyway
 
-    # Get size
+    # Get size (follow the link target only when symlinks are followed)
     try:
-        sz = entry.stat().st_size
+        sz = entry.stat(follow_symlinks=state.follow_symlinks).st_size
     except (OSError, PermissionError):
         state.skipped.append(SkippedFile(relative=rel, reason=SkipReason.PERMISSION_DENIED))
         return
@@ -311,7 +393,7 @@ def _process_entry(entry: os.DirEntry, state: _CollectState, stack: list) -> Non
     lang = _EXT_LANG.get(ext_lower, '')
 
     sf = SourceFile(
-        path=Path(entry.path).resolve(),
+        path=real,
         relative=rel,
         ext=ext_lower,
         language=lang,
@@ -337,10 +419,11 @@ def _rel_path(path: Path, root: Path) -> str:
 
 
 def _is_within_root(target: Path, root: Path) -> bool:
-    """Check if resolved symlink target is within the project root."""
+    """Check if resolved link target is within the project root (case-safe)."""
     try:
-        target.relative_to(root)
-        return True
+        target_key = os.path.normcase(os.path.realpath(str(target)))
+        root_key = os.path.normcase(os.path.realpath(str(root)))
+        return os.path.commonpath([target_key, root_key]) == root_key
     except ValueError:
         return False
 
