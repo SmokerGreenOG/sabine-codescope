@@ -14,9 +14,12 @@ from pathlib import Path
 from collections import defaultdict
 from typing import TYPE_CHECKING
 
+from .content_cache import read_text as _read_source_text
+
 if TYPE_CHECKING:
     from sabine_codescope.inventory import SourceFile
     from sabine_codescope.context import ScanContext
+    from sabine_codescope.content_cache import FileContentCache
 
 # ── JavaScript/TypeScript patterns (shared, deduplicated P1.2) ──────
 
@@ -234,6 +237,8 @@ def build_graph(
     project_root: str,
     files: 'list[SourceFile] | None' = None,
     context: 'ScanContext | None' = None,
+    *,
+    content_cache: 'FileContentCache | None' = None,
 ) -> dict:
     """Build a dependency graph for the project."""
     root = Path(project_root)
@@ -260,7 +265,7 @@ def build_graph(
             nodes.add(sf.relative)
 
             try:
-                code = sf.path.read_text(encoding='utf-8', errors='ignore')
+                code = _read_source_text(sf.path, content_cache)
                 files_processed += 1
                 bytes_processed += sf.size_bytes
             except Exception as e:
@@ -291,7 +296,7 @@ def build_graph(
                 rel = f.relative_to(root).as_posix()
                 nodes.add(rel)
                 try:
-                    code = f.read_text(encoding='utf-8', errors='ignore')
+                    code = _read_source_text(f, content_cache)
                     files_processed += 1
                     bytes_processed += f.stat().st_size
                 except Exception as e:

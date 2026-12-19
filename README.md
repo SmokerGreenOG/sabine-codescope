@@ -87,6 +87,30 @@ dead = find_dead_code(project_path)
 # → dict with functions, classes, imports (with confidence scores)
 ```
 
+## Performance and caching
+
+- **Shared content cache**: one analysis run keeps decoded source text in a bounded
+  in-memory LRU cache (64 MiB) and reuses it across security, dead-code, complexity
+  and dependency analysis. Text beyond the budget is evicted and re-read; results
+  are identical.
+- **Parallel security scanning**: per-file reads and rule checks use a bounded
+  thread pool (automatic, up to 8 threads; `security_workers=1` forces sequential).
+  Output is merged in inventory order, so findings and fingerprints are identical
+  to sequential scanning. Cancellation and timeouts are checked cooperatively.
+- **Optional security cache**: `ScanPolicy(security_cache=True)` reuses per-file
+  findings keyed by relative path, the SHA-256 of the decoded content and a digest
+  of every active rule/redaction setting. Changed files or changed rules always
+  miss; cached findings contain only the same redacted hashes and snippets as a
+  normal scan, never raw secrets. Cache files are written atomically outside the
+  analysed project (`%LOCALAPPDATA%\sabine-codescope` on Windows, `~/.cache` or
+  `$XDG_CACHE_HOME` elsewhere; override with `cache_dir=` or
+  `CODEScope_CACHE_DIR`). Corrupt, unwritable or mismatched cache files are
+  ignored with a warning and never fail a scan. The cache is off by default.
+- **Exact-output prefilters**: rule literals are checked before running their
+  regex; rules are skipped only when a match is impossible. A differential check
+  against the previous scanner over repository and generated files produced
+  byte-identical findings and placeholder counts.
+
 ## Development
 
 ```bash

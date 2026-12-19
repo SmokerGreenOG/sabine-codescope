@@ -15,7 +15,7 @@ from importlib.metadata import PackageNotFoundError, version as _v
 try:
     __version__ = _v("sabine-codescope")
 except PackageNotFoundError:
-    __version__ = "2.3.0.post19"  # P0.14: matches pyproject.toml
+    __version__ = "2.3.0.post20"  # P0.14: matches pyproject.toml
 
 from . import dead_code
 from . import deps
@@ -32,6 +32,8 @@ from .context import (
 )
 from .suppression import load_suppressions, filter_suppressed
 from .baseline import load_baseline, save_baseline, compute_delta
+from .content_cache import FileContentCache
+from .security_cache import SecurityScanCache
 
 
 # ── Scan policy (dataclass-free, zero-dependency) ──────────────────
@@ -49,6 +51,9 @@ class ScanPolicy:
         self.max_file_bytes = kwargs.get("max_file_bytes", 1_000_000)
         self.timeout_seconds = kwargs.get("timeout_seconds", 300)
         self.follow_symlinks = kwargs.get("follow_symlinks", False)
+        self.security_cache = kwargs.get("security_cache", False)
+        self.cache_dir = kwargs.get("cache_dir", None)
+        self.security_workers = kwargs.get("security_workers", 0)
 
     def validate(self) -> list[str]:
         """P0.5 R4: Validate all policy values. Returns list of error messages.
@@ -58,7 +63,8 @@ class ScanPolicy:
         errors = []
         # P0 R6: Check for unknown keys
         known = {"max_files", "max_total_bytes", "max_file_bytes",
-                 "timeout_seconds", "follow_symlinks"}
+                 "timeout_seconds", "follow_symlinks",
+                 "security_cache", "cache_dir", "security_workers"}
         # Use internal attribute to detect unknown kwargs
         for key in getattr(self, '_raw_kwargs', {}):
             if key not in known:
@@ -86,6 +92,23 @@ class ScanPolicy:
 
         if not isinstance(self.follow_symlinks, bool):
             errors.append(f"follow_symlinks must be a boolean, got {type(self.follow_symlinks).__name__}: {self.follow_symlinks}")
+
+        if not isinstance(self.security_cache, bool):
+            errors.append(f"security_cache must be a boolean, got {type(self.security_cache).__name__}: {self.security_cache}")
+
+        if self.cache_dir is not None:
+            if not isinstance(self.cache_dir, (str, os.PathLike)):
+                errors.append(f"cache_dir must be a path string or None, got {type(self.cache_dir).__name__}: {self.cache_dir}")
+            elif not str(self.cache_dir).strip():
+                errors.append("cache_dir must not be empty")
+
+        sw = self.security_workers
+        if not isinstance(sw, int) or isinstance(sw, bool):
+            errors.append(f"security_workers must be an integer, got {type(sw).__name__}: {sw}")
+        elif sw < 0:
+            errors.append(f"security_workers must be >= 0, got {sw}")
+        elif sw > 32:
+            errors.append(f"security_workers must be <= 32, got {sw}")
 
         return errors
 
@@ -179,6 +202,8 @@ def analyze(project_path: str, include_git: bool = True, include_security: bool 
             "max_file_bytes": policy.max_file_bytes,
             "timeout_seconds": policy.timeout_seconds,
             "follow_symlinks": policy.follow_symlinks,
+            "security_cache": policy.security_cache,
+            "security_workers": policy.security_workers,
         },
     }
 
@@ -254,6 +279,18 @@ def analyze(project_path: str, include_git: bool = True, include_security: bool 
             result[key] = dict(default)
 
         # ── Phase 2: Run analyzer modules ──────────────────────────
+        content_cache = FileContentCache()
+        scan_cache = None
+        if include_security and policy.security_cache:
+            try:
+                scan_cache = SecurityScanCache(
+                    root, security.rules_fingerprint(), cache_dir=policy.cache_dir,
+                )
+            except Exception as e:  # optional cache must never block a scan
+                warnings.append({
+                    "file": str(policy.cache_dir or ""), "module": "security_cache",
+                    "error": f"Security cache unavailable: {e}",
+                })
         try:
             result["languages"] = dict(inventory.languages)
             result["files"] = _count_files_from_inventory(inventory)
@@ -262,7 +299,10 @@ def analyze(project_path: str, include_git: bool = True, include_security: bool 
             # Security
             if include_security and not scan_ctx.is_cancelled:
                 mr = run_module("security", security.scan, str(root),
-                               files=file_list, context=scan_ctx)
+                               files=file_list, context=scan_ctx,
+                               content_cache=content_cache,
+                               security_cache=scan_cache,
+                               workers=policy.security_workers)
                 module_results["security"] = mr
                 if mr.status == "success" and mr.result:
                     result["security"] = mr.result
@@ -277,7 +317,8 @@ def analyze(project_path: str, include_git: bool = True, include_security: bool 
             # Dead code
             if not scan_ctx.is_cancelled:
                 mr = run_module("dead_code", dead_code.find_unused, str(root),
-                               files=file_list, context=scan_ctx)
+                               files=file_list, context=scan_ctx,
+                               content_cache=content_cache)
                 module_results["dead_code"] = mr
                 if mr.status == "success" and mr.result:
                     result["dead_code"] = mr.result
@@ -289,7 +330,8 @@ def analyze(project_path: str, include_git: bool = True, include_security: bool 
             if not scan_ctx.is_cancelled:
                 mr = run_module("complexity", complexity.analyze, str(root),
                                files=file_list, context=scan_ctx,
-                               max_file_bytes=policy.max_file_bytes)
+                               max_file_bytes=policy.max_file_bytes,
+                               content_cache=content_cache)
                 module_results["complexity"] = mr
                 if mr.status == "success" and mr.result:
                     result["complexity"] = mr.result
@@ -301,7 +343,8 @@ def analyze(project_path: str, include_git: bool = True, include_security: bool 
             # Dependencies
             if not scan_ctx.is_cancelled:
                 mr = run_module("deps", deps.build_graph, str(root),
-                               files=file_list, context=scan_ctx)
+                               files=file_list, context=scan_ctx,
+                               content_cache=content_cache)
                 module_results["deps"] = mr
                 if mr.status == "success" and mr.result:
                     result["dependencies_graph"] = mr.result
@@ -433,6 +476,7 @@ def analyze(project_path: str, include_git: bool = True, include_security: bool 
             "skipped": skipped,  # P0.9: new field for intentional exclusions
             "duration_ms": round((time.monotonic() - t0) * 1000),
             "scanner_versions": scanner_versions,
+            "content_cache": content_cache.stats(),
             "request_id": req_id,  # P0.9: expose for caller cancellation
         }
 

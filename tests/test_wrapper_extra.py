@@ -322,7 +322,7 @@ def test_analyze_read_failure_warning_marks_unknown(monkeypatch):
 
     original = wrapper.security.scan
 
-    def fake_scan(path, files=None, context=None):
+    def fake_scan(path, files=None, context=None, **kwargs):
         return {
             "total": 0, "risk": "LOW", "secrets": [], "unsafe_patterns": [],
             "files_processed": 0,
@@ -400,7 +400,7 @@ def test_analyze_late_cancel_regenerates_failure_reports(monkeypatch):
     root = _project({"a.py": "x = 1\n"})
     rid = "late-cancel"
 
-    def cancelling_scan(path, files=None, context=None):
+    def cancelling_scan(path, files=None, context=None, **kwargs):
         cancel_request(rid)
         return {"total": 0, "risk": "LOW", "secrets": [], "unsafe_patterns": [],
                 "files_processed": 1, "warnings": []}
@@ -422,7 +422,7 @@ def test_analyze_late_cancel_regenerates_failure_reports(monkeypatch):
 def test_analyze_late_timeout_regenerates_reports(monkeypatch):
     root = _project({"a.py": "x = 1\n"})
 
-    def slow_scan(path, files=None, context=None):
+    def slow_scan(path, files=None, context=None, **kwargs):
         time.sleep(0.08)
         return {"total": 0, "risk": "LOW", "secrets": [], "unsafe_patterns": [],
                 "files_processed": 1, "warnings": []}

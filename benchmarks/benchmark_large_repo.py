@@ -176,7 +176,9 @@ def _safe_counts(result: dict) -> dict:
 
 
 def run_benchmark(files: int = DEFAULT_FILES, seed: int = DEFAULT_SEED,
-                  repeats: int = 1, measure_memory: bool = True) -> dict:
+                  repeats: int = 1, measure_memory: bool = True,
+                  security_cache: bool = False,
+                  security_workers: int = 0) -> dict:
     """Generate the synthetic project and benchmark ``wrapper.analyze``."""
     if repeats < 1:
         raise ValueError("repeats must be >= 1")
@@ -186,6 +188,9 @@ def run_benchmark(files: int = DEFAULT_FILES, seed: int = DEFAULT_SEED,
         policy = wrapper.ScanPolicy(
             max_files=BENCHMARK_MAX_FILES,
             timeout_seconds=BENCHMARK_TIMEOUT_SECONDS,
+            security_cache=security_cache,
+            cache_dir=str(Path(tmp) / "security_cache") if security_cache else None,
+            security_workers=security_workers,
         )
         timings: list[float] = []
         result: dict = {}
@@ -219,6 +224,14 @@ def run_benchmark(files: int = DEFAULT_FILES, seed: int = DEFAULT_SEED,
             for name, stats in sorted(module_stats.items())
             if isinstance(stats, dict)
         }
+        security_result = result.get("security") or {}
+        warm_runs = timings[1:]
+        # First timed run is cold (fresh files), later runs are warm rescans.
+        phase_times = {
+            "cold_seconds": round(timings[0], 4),
+            "warm_seconds": [round(t, 4) for t in warm_runs],
+            "warm_seconds_median": round(statistics.median(warm_runs), 4) if warm_runs else None,
+        }
         return {
             "schema_version": SCHEMA_VERSION,
             "generator": manifest,
@@ -232,6 +245,8 @@ def run_benchmark(files: int = DEFAULT_FILES, seed: int = DEFAULT_SEED,
                 "policy": {
                     "max_files": BENCHMARK_MAX_FILES,
                     "timeout_seconds": BENCHMARK_TIMEOUT_SECONDS,
+                    "security_cache": bool(security_cache),
+                    "security_workers": security_workers,
                 },
             },
             "timings": {
@@ -240,8 +255,14 @@ def run_benchmark(files: int = DEFAULT_FILES, seed: int = DEFAULT_SEED,
                 "analyze_seconds_min": round(min(timings), 4),
                 "analyze_seconds_max": round(max(timings), 4),
                 "analyze_seconds_runs": [round(t, 4) for t in timings],
+                "cold_seconds": phase_times["cold_seconds"],
+                "warm_seconds": phase_times["warm_seconds"],
+                "warm_seconds_median": phase_times["warm_seconds_median"],
                 "total_duration_ms": metadata.get("duration_ms"),
                 "module_durations_ms": module_durations,
+                "security_timings_ms": security_result.get("timings_ms"),
+                "security_cache_stats": security_result.get("cache_stats"),
+                "content_cache_stats": metadata.get("content_cache"),
                 "peak_memory_mb": peak_memory_mb,
                 "memory_measured": bool(measure_memory),
             },
@@ -261,13 +282,21 @@ def main(argv: list[str] | None = None) -> int:
                         help="skip the tracemalloc peak-memory run")
     parser.add_argument("--output", type=Path, default=None,
                         help="optional JSON output path")
+    parser.add_argument("--security-cache", action="store_true",
+                        help="enable the optional content-addressed security cache")
+    parser.add_argument("--security-workers", type=int, default=0,
+                        help="security worker threads; 0 selects automatic (default 0)")
     args = parser.parse_args(argv)
     if args.files < 1:
         parser.error("--files must be >= 1")
     if args.repeats < 1:
         parser.error("--repeats must be >= 1")
+    if args.security_workers < 0:
+        parser.error("--security-workers must be >= 0")
     payload = run_benchmark(files=args.files, seed=args.seed, repeats=args.repeats,
-                            measure_memory=not args.no_memory)
+                            measure_memory=not args.no_memory,
+                            security_cache=args.security_cache,
+                            security_workers=args.security_workers)
     text = json.dumps(payload, indent=2, sort_keys=True)
     if args.output is not None:
         args.output.parent.mkdir(parents=True, exist_ok=True)

@@ -14,9 +14,12 @@ from pathlib import Path
 from collections import defaultdict
 from typing import TYPE_CHECKING
 
+from .content_cache import read_text as _read_source_text
+
 if TYPE_CHECKING:
     from sabine_codescope.inventory import SourceFile
     from sabine_codescope.context import ScanContext
+    from sabine_codescope.content_cache import FileContentCache
 
 
 # ── AST-based Python complexity (McCabe) ────────────────────────────
@@ -288,7 +291,7 @@ def _count_loc(filepath: Path) -> dict:
 
 # ── Main analysis ───────────────────────────────────────────────────
 
-def analyze(project_root: str, files: 'list[SourceFile] | None' = None, context: 'ScanContext | None' = None, max_file_bytes: int = 500_000) -> dict:
+def analyze(project_root: str, files: 'list[SourceFile] | None' = None, context: 'ScanContext | None' = None, max_file_bytes: int = 500_000, *, content_cache: 'FileContentCache | None' = None) -> dict:
     """Analyze code complexity across the project.
 
     Args:
@@ -322,6 +325,7 @@ def analyze(project_root: str, files: 'list[SourceFile] | None' = None, context:
             total_blank_ref := [0], total_comment_ref := [0],
             total_bytes_ref := [0],
             context=context, max_file_bytes=max_file_bytes,
+            content_cache=content_cache,
         )
         total_loc = total_loc_ref[0]
         total_code = total_code_ref[0]
@@ -336,6 +340,7 @@ def analyze(project_root: str, files: 'list[SourceFile] | None' = None, context:
             total_blank_ref := [0], total_comment_ref := [0],
             context=context, max_file_bytes=max_file_bytes,
             total_bytes=total_bytes_ref,
+            content_cache=content_cache,
         )
         total_loc = total_loc_ref[0]
         total_code = total_code_ref[0]
@@ -466,6 +471,7 @@ def _analyze_from_inventory(
     total_bytes: list[int],
     context: 'ScanContext | None' = None,
     max_file_bytes: int = 500_000,
+    content_cache: 'FileContentCache | None' = None,
 ) -> None:
     """Analyze complexity from a pre-collected FileInventory."""
     skip_dirs = {'node_modules', '__pycache__', '.git', 'build', 'dist', 'venv',
@@ -492,7 +498,7 @@ def _analyze_from_inventory(
             continue
 
         try:
-            code = f_path.read_text(encoding='utf-8', errors='ignore')
+            code = _read_source_text(f_path, content_cache)
             total_bytes[0] += sf.size_bytes
         except Exception as e:
             warnings.append({
@@ -523,6 +529,7 @@ def _analyze_from_walk(
     context: 'ScanContext | None' = None,
     max_file_bytes: int = 500_000,
     total_bytes: list[int] | None = None,
+    content_cache: 'FileContentCache | None' = None,
 ) -> None:
     """Walk-based complexity analysis (backward compat for files=None)."""
     import os
@@ -565,7 +572,7 @@ def _analyze_from_walk(
                 continue
 
             try:
-                code = f.read_text(encoding='utf-8', errors='ignore')
+                code = _read_source_text(f, content_cache)
             except Exception as e:
                 warnings.append({
                     "file": rel, "module": "complexity",

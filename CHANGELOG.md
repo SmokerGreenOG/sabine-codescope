@@ -1,5 +1,17 @@
 # Changelog
 
+## [2.3.0.post20] — 2026-12-19
+
+### Performance: faster security scanning without changing findings (post20)
+
+- **Shared content cache**: new bounded (64 MiB) thread-safe in-memory LRU cache (`content_cache.py`) reuses decoded source text across security, dead-code, complexity and dependency modules during one `analyze()` run; modules keep their standalone `files=None` fallback
+- **Parallel security scan**: per-file reads and scans overlap in a bounded thread pool (`ScanPolicy.security_workers`, default automatic up to 8, `1` sequential) with deterministic inventory-ordered merging and cooperative cancellation/timeouts; findings and fingerprints are unchanged
+- **Optional security cache**: new `ScanPolicy.security_cache=True` with `cache_dir`/`CODEScope_CACHE_DIR` support; content-addressed by relative path + SHA-256 of decoded text + active rule/redaction fingerprint, atomic JSON writes, corrupt/unwritable cache ignored with a warning, redacted findings only (never raw secrets); off by default
+- **Scanner internals**: exact-output literal prefilters skip regexes only when no match is possible; line index built lazily; `security.scan` reports `timings_ms` and `cache_stats` and `scan_metadata` reports content-cache statistics
+- **Benchmarks**: cold first scan and warm rescans reported separately, plus security worker read/scan timing and cache statistics; measured with seed 1337: 1,000 files 1.3 s cold / 1.0 s warm (was 4.4 s), 10,000 files 16.5 s cold / 9.6 s warm (was 72.1 s), 100,000 files 175.7 s cold (was 729.8 s; security 92.5 s vs 606.9 s); identical benchmark counts (104,000 files, health 52/C, 2,303,460 LOC)
+- **Accuracy evidence**: differential check against the post19 scanner over 1,288 repository, crafted-rule and generated files produced byte-identical findings, severities, fingerprints and placeholder counts; 11 new tests (274 passed, 2 skipped; coverage 95.29%); wheel and sdist built with the new modules included
+- **Version**: package, plugin fallback and wrapper fallback bumped to `2.3.0.post20`
+
 ## [2.3.0.post19] — 2026-12-19
 
 ### Python 3.13 CI coverage and larger benchmark matrix (post19)

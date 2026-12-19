@@ -11,15 +11,23 @@ Signed: SmokerGreenOG | Sabine Core Tools Suite
 from __future__ import annotations
 
 import bisect
+import hashlib
+import json
 import os
 import re
+import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from collections import defaultdict
 from typing import TYPE_CHECKING
 
+from .content_cache import read_text as _read_source_text
+
 if TYPE_CHECKING:
     from sabine_codescope.inventory import SourceFile
     from sabine_codescope.context import ScanContext
+    from sabine_codescope.content_cache import FileContentCache
+    from sabine_codescope.security_cache import SecurityScanCache
 
 # High-confidence secret patterns
 _SECRET_PATTERNS = {
@@ -100,6 +108,63 @@ _ENV_REF_RE = re.compile(
 # Unsafe-pattern hits on pure comment lines are documented false positives.
 _COMMENT_PREFIXES = ("#", "//", "/*", "*", "--")
 
+# Exact-output prefilters: every regex match must contain one of these literal
+# substrings (compared lower-case). Skipping a regex when its literals are
+# absent cannot change findings; it only avoids pointless regex work on clean
+# files. Keep this mapping in sync with the rules above.
+_RULE_PREFILTERS = {
+    "aws_key": ("akia",),
+    "aws_secret": ("secret",),
+    "private_key": ("-----begin ",),
+    "google_api": ("aiza",),
+    "github_token": ("ghp_", "gho_", "ghu_", "ghs_", "ghr_"),
+    "slack_token": ("xox",),
+    "stripe_key": ("sk_live_", "rk_live_"),
+    "npm_token": ("npm_",),
+    "pypi_token": ("pypi-",),
+    "jwt_token": ("eyj",),
+    "generic_secret": ("secret", "password", "api", "token", "auth"),
+    "connection_string": ("mongodb", "mysql", "postgresql", "postgres", "redis", "amqp", "jdbc:"),
+    "eval_usage": ("eval",),
+    "exec_usage": ("exec",),
+    "sql_injection": ("execute", "executemany"),
+    "hardcoded_password": ("password",),
+    "debug_enabled": ("debug",),
+    "allow_all_origins": ("access-control-allow-origin", "allow_origins"),
+    "insecure_ssl": ("verify",),
+    "shell_injection": ("os.system", "subprocess.call", "subprocess.popen"),
+    "shell_true": ("shell",),
+    "pickle_load": ("pickle.", "cpickle.", "dill."),
+    "yaml_unsafe_load": ("yaml.load",),
+}
+
+#: Bump when scanning/redaction logic changes without a rule-pattern change.
+SCANNER_LOGIC_VERSION = 2
+
+
+def rules_fingerprint() -> str:
+    """Stable digest of every rule and redaction input used by the scanner."""
+    _init_redact_patterns()
+    payload = {
+        "logic": SCANNER_LOGIC_VERSION,
+        "secret": [
+            [rule_id, pattern.pattern, pattern.flags, confidence]
+            for rule_id, (pattern, confidence) in _SECRET_PATTERNS.items()
+        ],
+        "unsafe": [
+            [rule_id, pattern.pattern, pattern.flags, confidence, severity]
+            for rule_id, (pattern, confidence, severity) in _UNSAFE_PATTERNS.items()
+        ],
+        "redact": [[p.pattern, p.flags] for p in _REDACT_PATTERNS],
+        "placeholders": list(_PLACEHOLDER_MARKERS),
+        "env_ref": [_ENV_REF_RE.pattern, _ENV_REF_RE.flags],
+        "comment_prefixes": list(_COMMENT_PREFIXES),
+        "fingerprint_version": 1,
+        "prefilters": {key: list(value) for key, value in sorted(_RULE_PREFILTERS.items())},
+    }
+    encoded = json.dumps(payload, sort_keys=True, separators=(",", ":"), ensure_ascii=True)
+    return hashlib.sha256(encoded.encode("utf-8")).hexdigest()
+
 
 def _is_placeholder_match(match: re.Match, rule_id: str) -> bool:
     """Return True when a regex hit is clearly a placeholder, not a real secret."""
@@ -138,10 +203,85 @@ def _allowed_hidden(part: str) -> bool:
     return part == ".env" or part.startswith(".env.")
 
 
+# Scanning stays sequential for tiny inventories; larger inventories overlap
+# per-file I/O (and Windows/AV latency) with a bounded worker pool.
+_PARALLEL_MIN_FILES = 8
+_PARALLEL_BATCH_FILES = 512
+_MAX_WORKERS = 32
+
+
+def _resolve_workers(workers: int | None) -> int:
+    if workers is None:
+        workers = 0
+    if not isinstance(workers, int) or isinstance(workers, bool) or workers < 0:
+        raise ValueError("workers must be a non-negative integer")
+    if workers == 0:
+        return min(8, max(2, os.cpu_count() or 2))
+    return min(workers, _MAX_WORKERS)
+
+
+def _scan_code_content(code: str, rel: str, security_cache):
+    """Scan one file's text, optionally using the content-addressed cache."""
+    if security_cache is not None:
+        digest = hashlib.sha256(code.encode("utf-8")).hexdigest()
+        cached = security_cache.lookup(rel, digest)
+        if cached is not None:
+            cached["cache_hit"] = True
+            return cached
+        local_secrets: list = []
+        local_unsafe: list = []
+        ph = _scan_file(code, rel, local_secrets, local_unsafe)
+        security_cache.store(rel, digest, local_secrets, local_unsafe, ph)
+        return {
+            "secrets": local_secrets, "unsafe": local_unsafe,
+            "placeholders_skipped": ph, "cache_hit": False,
+        }
+    local_secrets = []
+    local_unsafe = []
+    ph = _scan_file(code, rel, local_secrets, local_unsafe)
+    return {
+        "secrets": local_secrets, "unsafe": local_unsafe,
+        "placeholders_skipped": ph, "cache_hit": False,
+    }
+
+
+def _scan_one_inventory_file(sf: 'SourceFile', content_cache, security_cache,
+                             context: 'ScanContext | None') -> dict:
+    if context is not None:
+        context.checkpoint()
+    t_read = time.perf_counter()
+    try:
+        code = _read_source_text(sf.path, content_cache)
+    except Exception as e:
+        return {
+            "warning": {
+                "file": sf.relative, "module": "security",
+                "error": f"Cannot read file: {e}",
+            },
+            "files_processed": 0, "bytes_processed": 0,
+            "secrets": [], "unsafe": [], "placeholders_skipped": 0,
+            "read_s": time.perf_counter() - t_read, "scan_s": 0.0,
+        }
+    read_s = time.perf_counter() - t_read
+    t_scan = time.perf_counter()
+    res = _scan_code_content(code, sf.relative, security_cache)
+    scan_s = time.perf_counter() - t_scan
+    res.update({
+        "warning": None, "files_processed": 1,
+        "bytes_processed": sf.size_bytes,
+        "read_s": read_s, "scan_s": scan_s,
+    })
+    return res
+
+
 def scan(
     project_root: str,
     files: 'list[SourceFile] | None' = None,
     context: 'ScanContext | None' = None,
+    *,
+    content_cache: 'FileContentCache | None' = None,
+    security_cache: 'SecurityScanCache | None' = None,
+    workers: int | None = None,
 ) -> dict:
     """Scan project for secrets and unsafe patterns.
 
@@ -150,16 +290,24 @@ def scan(
         files: Optional pre-collected file inventory. When provided,
                skips the internal filesystem walk.
         context: Optional ScanContext for cooperative cancellation/timeout.
+        content_cache: Optional shared, bounded in-memory text cache.
+        security_cache: Optional content-addressed per-file findings cache.
+        workers: Worker threads; None/0 selects an automatic bounded pool,
+                 1 forces sequential scanning.
 
     Returns:
         {"secrets": [...], "unsafe_patterns": [...], "total": int, "risk": str}
     """
+    t_start = time.perf_counter()
+    _init_redact_patterns()
     root = Path(project_root)
     secrets = []
     unsafe = []
     files_processed = 0
     bytes_processed = 0
     placeholders_skipped = 0
+    worker_read_s = 0.0
+    worker_scan_s = 0.0
 
     skip_dirs = {'node_modules', '__pycache__', '.git', 'build', 'dist', 'venv', '.venv',
                  'target', '.gradle', '.idea'}
@@ -167,7 +315,21 @@ def scan(
                  '.ico', '.woff', '.woff2', '.ttf', '.eot', '.exe', '.dll', '.so', '.dylib'}
     warnings = []
 
+    def _merge(res: dict) -> None:
+        nonlocal files_processed, bytes_processed, placeholders_skipped
+        nonlocal worker_read_s, worker_scan_s
+        if res.get("warning"):
+            warnings.append(res["warning"])
+        files_processed += res["files_processed"]
+        bytes_processed += res["bytes_processed"]
+        placeholders_skipped += res["placeholders_skipped"]
+        secrets.extend(res["secrets"])
+        unsafe.extend(res["unsafe"])
+        worker_read_s += res["read_s"]
+        worker_scan_s += res["scan_s"]
+
     if files is not None:
+        eligible = []
         for idx, sf in enumerate(files):
             if context and idx % 10 == 0:
                 context.checkpoint()
@@ -180,23 +342,50 @@ def scan(
                 continue
             if sf.size_bytes > 1_000_000:
                 continue
+            eligible.append(sf)
 
+        worker_count = _resolve_workers(workers)
+        use_parallel = worker_count > 1 and len(eligible) >= _PARALLEL_MIN_FILES
+        active_rels = (sf.relative for sf in eligible)
+        if not use_parallel:
+            for sf in eligible:
+                _merge(_scan_one_inventory_file(sf, content_cache, security_cache, context))
+            used_workers = 1
+        else:
+            used_workers = worker_count
+            executor = ThreadPoolExecutor(
+                max_workers=worker_count, thread_name_prefix="codescope-security"
+            )
             try:
-                code = sf.path.read_text(encoding='utf-8', errors='ignore')
-                files_processed += 1
-                bytes_processed += sf.size_bytes
-            except Exception as e:
-                warnings.append({
-                    "file": sf.relative, "module": "security",
-                    "error": f"Cannot read file: {e}",
-                })
-                continue
-
-            placeholders_skipped += _scan_file(code, sf.relative, secrets, unsafe)
+                for start in range(0, len(eligible), _PARALLEL_BATCH_FILES):
+                    if context:
+                        context.checkpoint()
+                    batch = eligible[start:start + _PARALLEL_BATCH_FILES]
+                    futures = [
+                        executor.submit(
+                            _scan_one_inventory_file, sf, content_cache,
+                            security_cache, context,
+                        )
+                        for sf in batch
+                    ]
+                    try:
+                        for future in futures:
+                            _merge(future.result())
+                    except BaseException:
+                        for future in futures:
+                            future.cancel()
+                        raise
+                executor.shutdown(wait=True)
+            except BaseException:
+                executor.shutdown(wait=False, cancel_futures=True)
+                raise
     else:
+        used_workers = 1
         # os.walk with followlinks=False: never escape the project through
         # symlinked directories, and prune skip-dirs before descending.
         for dirpath, dirnames, filenames in os.walk(root, followlinks=False):
+            if context:
+                context.checkpoint()
             dirnames[:] = sorted(
                 d for d in dirnames
                 if d not in skip_dirs and not d.startswith('.')
@@ -213,9 +402,9 @@ def scan(
                     st = f.stat()
                     if st.st_size > 1_000_000:
                         continue
-                    code = f.read_text(encoding='utf-8', errors='ignore')
-                    files_processed += 1
-                    bytes_processed += st.st_size
+                    t_read = time.perf_counter()
+                    code = _read_source_text(f, content_cache)
+                    read_s = time.perf_counter() - t_read
                 except Exception as e:
                     rel = str(f.relative_to(root))
                     warnings.append({
@@ -225,7 +414,29 @@ def scan(
                     continue
 
                 rel = str(f.relative_to(root))
-                placeholders_skipped += _scan_file(code, rel, secrets, unsafe)
+                t_scan = time.perf_counter()
+                res = _scan_code_content(code, rel, security_cache)
+                scan_s = time.perf_counter() - t_scan
+                res.update({
+                    "files_processed": 1, "bytes_processed": st.st_size,
+                    "read_s": read_s, "scan_s": scan_s,
+                })
+                _merge(res)
+
+    cache_stats = {"enabled": False}
+    if security_cache is not None:
+        security_cache.save(active_rels=active_rels if files is not None else None)
+        cache_stats = security_cache.stats()
+        if security_cache.load_error:
+            warnings.append({
+                "file": str(security_cache.path), "module": "security_cache",
+                "error": f"Security cache ignored: {security_cache.load_error}",
+            })
+        if security_cache.save_error:
+            warnings.append({
+                "file": str(security_cache.path), "module": "security_cache",
+                "error": f"Security cache not saved: {security_cache.save_error}",
+            })
 
     # Deduplicate on the exact finding identity: distinct matches on the same
     # line (different fingerprints) are kept; identical repeats collapse.
@@ -256,6 +467,13 @@ def scan(
         "files_processed": files_processed,
         "bytes_processed": bytes_processed,
         "placeholders_skipped": placeholders_skipped,
+        "timings_ms": {
+            "wall_ms": round((time.perf_counter() - t_start) * 1000, 1),
+            "worker_read_ms": round(worker_read_s * 1000, 1),
+            "worker_scan_ms": round(worker_scan_s * 1000, 1),
+            "workers": used_workers,
+        },
+        "cache_stats": cache_stats,
         "methodology": "regex_pattern_scan",
         "scanner_type": "lightweight_source_code_pattern_scanner",
         "scanner_note": (
@@ -295,11 +513,15 @@ def _scan_file(code: str, rel: str, secrets: list, unsafe: list) -> int:
     from sabine_codescope.fingerprint import security_secret_fingerprint, security_unsafe_fingerprint
     import hashlib
 
-    newlines = _build_line_index(code)
+    newlines: list[int] | None = None
     placeholders_skipped = 0
+    code_lower = code.lower()
 
     # Secret scanning
     for rule_id, (pattern, confidence) in _SECRET_PATTERNS.items():
+        prefilters = _RULE_PREFILTERS.get(rule_id)
+        if prefilters and not any(needle in code_lower for needle in prefilters):
+            continue
         for m in pattern.finditer(code):
             if _is_placeholder_match(m, rule_id):
                 placeholders_skipped += 1
@@ -307,6 +529,8 @@ def _scan_file(code: str, rel: str, secrets: list, unsafe: list) -> int:
             # password assignments are reported by the dedicated unsafe rule
             if rule_id == "generic_secret" and re.match(r"(?i)password\s*[:=]", m.group(0)):
                 continue
+            if newlines is None:
+                newlines = _build_line_index(code)
             line = _line_of(newlines, m.start())
             match_full = m.group(0)
             # NEVER expose the actual secret in output. Use hash only.
@@ -325,9 +549,14 @@ def _scan_file(code: str, rel: str, secrets: list, unsafe: list) -> int:
 
     # Unsafe pattern scanning
     for rule_id, (pattern, confidence, severity) in _UNSAFE_PATTERNS.items():
+        prefilters = _RULE_PREFILTERS.get(rule_id)
+        if prefilters and not any(needle in code_lower for needle in prefilters):
+            continue
         for m in pattern.finditer(code):
             if _inside_comment(code, m.start()):
                 continue
+            if newlines is None:
+                newlines = _build_line_index(code)
             line = _line_of(newlines, m.start())
             raw_context = code[max(0, m.start()-30):m.end()+30].replace('\n', ' ')
             # P0.1: Redact potential secrets from context BEFORE storing
