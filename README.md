@@ -94,7 +94,7 @@ pip install -e ".[dev,parsers]"
 pytest -q --cov=sabine_codescope --cov-report=term-missing --cov-fail-under=90
 ```
 
-CI runs on Windows and Linux with Python 3.10, 3.11 and 3.12, both without and
+CI runs on Windows and Linux with Python 3.10, 3.11, 3.12 and 3.13, both without and
 with the `[parsers]` extra. A separate benchmark smoke job runs the reproducible
 synthetic benchmark. See [benchmarks/README.md](benchmarks/README.md).
 

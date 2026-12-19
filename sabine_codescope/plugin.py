@@ -16,7 +16,7 @@ from sabine_tool_api import (
 try:
     _PLUGIN_VERSION = _pkg_version("sabine-codescope")
 except PackageNotFoundError:
-    _PLUGIN_VERSION = "2.3.0.post18"  # P0.14: matches pyproject + wrapper fallback
+    _PLUGIN_VERSION = "2.3.0.post19"  # P0.14: matches pyproject + wrapper fallback
 
 METADATA = ToolMetadata(
     tool_id="codescope",

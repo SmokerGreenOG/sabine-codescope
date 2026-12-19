@@ -30,6 +30,8 @@ from sabine_codescope import parsers, wrapper  # noqa: E402
 DEFAULT_FILES = 1000
 DEFAULT_SEED = 1337
 SCHEMA_VERSION = 1
+BENCHMARK_MAX_FILES = 1_000_000
+BENCHMARK_TIMEOUT_SECONDS = 3600
 
 
 def _py_module(index: int, sibling: int | None, variant: int) -> str:
@@ -181,11 +183,15 @@ def run_benchmark(files: int = DEFAULT_FILES, seed: int = DEFAULT_SEED,
     with tempfile.TemporaryDirectory(prefix="codescope_bench_") as tmp:
         root = Path(tmp) / "project"
         manifest = generate_project(root, files=files, seed=seed)
+        policy = wrapper.ScanPolicy(
+            max_files=BENCHMARK_MAX_FILES,
+            timeout_seconds=BENCHMARK_TIMEOUT_SECONDS,
+        )
         timings: list[float] = []
         result: dict = {}
         for _ in range(repeats):
             started = time.perf_counter()
-            result = wrapper.analyze(str(root), include_git=False, include_reports=True)
+            result = wrapper.analyze(str(root), include_git=False, include_reports=True, policy=policy)
             timings.append(time.perf_counter() - started)
             if not result.get("success"):
                 raise RuntimeError(
@@ -197,7 +203,8 @@ def run_benchmark(files: int = DEFAULT_FILES, seed: int = DEFAULT_SEED,
         if measure_memory:
             tracemalloc.start()
             try:
-                memory_result = wrapper.analyze(str(root), include_git=False, include_reports=True)
+                memory_result = wrapper.analyze(str(root), include_git=False, include_reports=True,
+                                                policy=policy)
             finally:
                 _, peak = tracemalloc.get_traced_memory()
                 tracemalloc.stop()
@@ -222,6 +229,10 @@ def run_benchmark(files: int = DEFAULT_FILES, seed: int = DEFAULT_SEED,
                 "machine": platform.machine(),
                 "processor": platform.processor(),
                 "tree_sitter": bool(parsers.is_available()),
+                "policy": {
+                    "max_files": BENCHMARK_MAX_FILES,
+                    "timeout_seconds": BENCHMARK_TIMEOUT_SECONDS,
+                },
             },
             "timings": {
                 "repeats": repeats,

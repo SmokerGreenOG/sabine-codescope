@@ -1,5 +1,12 @@
 # Changelog
 
+## [2.3.0.post19] — 2026-12-19
+
+### Python 3.13 CI coverage and larger benchmark matrix (post19)
+
+- **CI matrix**: added Python 3.13 alongside 3.10, 3.11 and 3.12 on Windows and Linux, for both minimal and `[parsers]` dependency sets
+- **Benchmarks**: executed the reproducible benchmark at 1,000, 10,000 and 100,000 requested files with seed 1337 (4.4 s, 72.1 s and 729.8 s; 104,000 generated files at 100k). Benchmark runs now set an explicit large-tree `ScanPolicy` (1,000,000 files, 3,600 s) so the 100k measurement can finish; default limits remain unchanged
+
 ## [2.3.0.post18] — 2026-12-19
 
 ### CI, optional dependencies, benchmarks and license metadata (post18)

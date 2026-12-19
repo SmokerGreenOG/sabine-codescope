@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "sabine-codescope"
-version = "2.3.0.post18"
+version = "2.3.0.post19"
 description = "Sabine Core — Codebase intelligence and verified project health analysis."
 requires-python = ">=3.10"
 license = "MIT"
