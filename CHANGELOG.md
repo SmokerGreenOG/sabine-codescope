@@ -1,5 +1,16 @@
 # Changelog
 
+## [2.3.0.post18] — 2026-12-19
+
+### CI, optional dependencies, benchmarks and license metadata (post18)
+
+- **GitHub Actions**: new `CI` workflow testing Windows and Linux on Python 3.10, 3.11 and 3.12, with both minimal and full (`[parsers]`) dependency sets; coverage gate set at 90%
+- **Tree-sitter extra**: `parsers` optional dependency group added to `pyproject.toml` with Python 3.10 compatible version bounds
+- **External dependency tests**: full CI job sets `CODEScope_REQUIRE_OPTIONAL_DEPS=1`, so missing tree-sitter packages fail instead of being skipped
+- **Benchmarks**: reproducible synthetic-repository benchmark script with fixed seed, SHA-256 manifest, timings, module durations and optional peak-memory measurement; CI smoke job uploads the JSON result
+- **Release gate**: tag-triggered workflow checks tag vs package version, runs tests with mandatory 90% coverage gate, builds wheel/sdist, smoke-tests a clean wheel install and uploads release assets
+- **Packaging**: runtime dependency now points to the public pinned `sabine-tool-api` GitHub commit (PyPI has no release); MIT license file was already present and the MIT metadata remains intact
+
 ## [2.3.0.post17] — 2026-12-19
 
 ### Reliability, accuracy and test coverage (post17)

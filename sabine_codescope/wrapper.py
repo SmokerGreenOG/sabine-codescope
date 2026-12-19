@@ -15,7 +15,7 @@ from importlib.metadata import PackageNotFoundError, version as _v
 try:
     __version__ = _v("sabine-codescope")
 except PackageNotFoundError:
-    __version__ = "2.3.0.post17"  # P0.14: matches pyproject.toml
+    __version__ = "2.3.0.post18"  # P0.14: matches pyproject.toml
 
 from . import dead_code
 from . import deps

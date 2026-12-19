@@ -16,7 +16,7 @@ from sabine_tool_api import (
 try:
     _PLUGIN_VERSION = _pkg_version("sabine-codescope")
 except PackageNotFoundError:
-    _PLUGIN_VERSION = "2.3.0.post17"  # P0.14: matches pyproject + wrapper fallback
+    _PLUGIN_VERSION = "2.3.0.post18"  # P0.14: matches pyproject + wrapper fallback
 
 METADATA = ToolMetadata(
     tool_id="codescope",
@@ -119,7 +119,7 @@ def _analyze(request: ToolRequest) -> ToolResult:
     include_reports = args.get("include_reports", False)
 
     # P0.9: Pass caller request_id for cancellation support (optional attr)
-    request_id = getattr(request, "request_id", None)
+    request_id = getattr(request, "request_id", None) or None  # "" from real API -> None
     result = analyze(project_path, include_git=include_git,
                     include_security=include_security,
                     policy=policy, include_reports=include_reports,

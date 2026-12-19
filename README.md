@@ -14,9 +14,10 @@ Pure-Python multi-dimensional project analysis.
 ## Quick Start
 
 ```bash
-# Requires sabine-tool-api (Sabine Core shared dependency):
-pip install sabine-tool-api>=1.0
-pip install sabine-codescope
+# From this repository (the shared tool API dependency is fetched from GitHub):
+pip install "git+https://github.com/SmokerGreenOG/sabine-codescope.git"
+# Optional AST parsing for Python/JS/TS:
+pip install "sabine-codescope[parsers] @ git+https://github.com/SmokerGreenOG/sabine-codescope.git"
 ```
 
 ```python
@@ -45,9 +46,9 @@ print(f"Health: {result['health_score']['score']}/100 ({result['health_score']['
 
 ## Dependencies
 
-- **Runtime**: `sabine-tool-api>=1.0,<2.0` (Sabine Core plugin protocol)
+- **Runtime**: `sabine-tool-api` (fetched from `https://github.com/SmokerGreenOG/sabine-tool-api`, pinned commit)
 - **Optional**: Git CLI (for git churn analysis)
-- **Optional extra**: `tree-sitter`, `tree-sitter-python`, `tree-sitter-javascript`, `tree-sitter-typescript` (for AST-level JS/TS/Python parsing — falls back to regex when absent)
+- **Optional extra** `[parsers]`: `tree-sitter`, `tree-sitter-python`, `tree-sitter-javascript`, `tree-sitter-typescript` (for AST-level JS/TS/Python parsing — falls back to regex when absent). Python 3.10 resolves an older compatible `tree-sitter` release; Python 3.11+ uses current releases.
 
 ## Limitations
 
@@ -89,14 +90,14 @@ dead = find_dead_code(project_path)
 ## Development
 
 ```bash
-pip install -e ".[dev]"
-pytest  # 258 tests (256 passed, 2 skipped on Windows)
+pip install -e ".[dev,parsers]"
+pytest -q --cov=sabine_codescope --cov-report=term-missing --cov-fail-under=90
 ```
 
-## Author
-
-SmokerGreenOG — Sabine Core Tools Suite
+CI runs on Windows and Linux with Python 3.10, 3.11 and 3.12, both without and
+with the `[parsers]` extra. A separate benchmark smoke job runs the reproducible
+synthetic benchmark. See [benchmarks/README.md](benchmarks/README.md).
 
 ## License
 
-MIT
+MIT — see [LICENSE](LICENSE). Copyright (c) 2026 SmokerGreenOG.

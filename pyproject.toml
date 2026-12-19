@@ -1,16 +1,16 @@
 [build-system]
-requires = ["setuptools>=68.0"]
+requires = ["setuptools>=77.0"]
 build-backend = "setuptools.build_meta"
 
 [project]
 name = "sabine-codescope"
-version = "2.3.0.post17"
+version = "2.3.0.post18"
 description = "Sabine Core — Codebase intelligence and verified project health analysis."
 requires-python = ">=3.10"
-license = {text = "MIT"}
+license = "MIT"
 authors = [{name = "SmokerGreenOG"}]
 dependencies = [
-    "sabine-tool-api>=1.0,<2.0",
+    "sabine-tool-api @ git+https://github.com/SmokerGreenOG/sabine-tool-api.git@ddf31d4036440e4fc4b86c51526c85d952a4ea82",
 ]
 keywords = ["code-analysis", "code-health", "project-structure", "dead-code", "git-analytics"]
 classifiers = [
@@ -23,6 +23,12 @@ classifiers = [
 codescope = "sabine_codescope.plugin:create_plugin"
 
 [project.optional-dependencies]
+parsers = [
+    "tree-sitter>=0.24,<0.28",
+    "tree-sitter-python>=0.23,<0.26",
+    "tree-sitter-javascript>=0.23,<0.26",
+    "tree-sitter-typescript>=0.23,<0.24",
+]
 dev = [
     "build>=1.2",
     "pytest>=8",
