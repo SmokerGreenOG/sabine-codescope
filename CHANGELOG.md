@@ -1,5 +1,15 @@
 # Changelog
 
+## [2.3.0.post21] — 2026-12-19
+
+### Hardening: cache trust, concurrent cache use, memory and mid-scan changes (post21)
+
+- **Authenticated security cache**: cache format v2 signs the canonical payload with HMAC-SHA256; the key lives in a separate per-user file outside the cache (`%APPDATA%\sabine-codescope\cache.key` on Windows, `~/.config` or `$XDG_CONFIG_HOME` elsewhere; a sibling of an explicit `cache_dir` or `CODEScope_CACHE_KEY_PATH`). Externally edited, truncated, malformed or older-format cache files are ignored and rescanned, so a forged "clean" entry cannot suppress findings. Key files shared under the same user account are documented as outside this trust boundary
+- **Multi-process cache safety**: saves take a cross-platform sibling lock file (`msvcrt`/`fcntl`) with a bounded wait, re-read and merge valid entries from other processes, then replace atomically; stale entries are pruned only for files loaded by that cache instance. A two-process test holds the lock while both workers save and verifies both entries survive
+- **Memory controls and measurement**: new `ScanPolicy(content_cache_bytes=...)` (default 64 MiB, `0` disables decoded-text caching, maximum 1,000,000,000) and benchmark `--content-cache-bytes`; benchmark output adds best-effort `process_peak_rss_mb` (OS peak working set / RSS) alongside `tracemalloc`. Documentation states the budget limits only cached decoded text, not total process memory (cache keys, stat signatures, inventory and findings remain outside it); `content_cache.stats()` reports `tracked_files`
+- **File changes during scans**: inventory records `mtime_ns`; new `inventory.find_changed_files()` rechecks size, mtime and presence after analysis. Any change marks the result `partial` (`success=False`), raises warnings/errors, sets security risk to `UNKNOWN` and exposes `files_changed_during_scan`/`files_changed_detail`. The shared content cache records each file's stat signature and refuses to return a newer version (raising `File changed during scan`) once a file has changed; metadata checks are best-effort, not a filesystem snapshot
+- **Tests and version**: 9 new tests (283 passed, 2 skipped; coverage 93.76%); package, plugin fallback and wrapper fallback bumped to `2.3.0.post21`
+
 ## [2.3.0.post20] — 2026-12-19
 
 ### Performance: faster security scanning without changing findings (post20)

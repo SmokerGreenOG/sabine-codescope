@@ -20,15 +20,21 @@ The JSON output contains:
   whether tree-sitter is active.
 - `timings`: wall-clock seconds for each `analyze()` run, `cold_seconds` (first
   run), `warm_seconds`/`warm_seconds_median` (later runs), module durations,
-  security worker read/scan timings, content-cache and security-cache stats, and
-  optional `tracemalloc` peak memory in MiB. Inventory counts are reported for
-  cold/warm comparison.
+  security worker read/scan timings, content-cache and security-cache stats,
+  optional `tracemalloc` peak memory in MiB and best-effort
+  `process_peak_rss_mb` (OS peak working set/RSS for the benchmark process,
+  including generated files and imports; not a scan-only delta). Inventory
+  counts are reported for cold/warm comparison.
 - `counts`: analysed file totals, health score/grade, security findings, dead
   functions, dependency graph nodes/edges and LOC.
 
 Use `--no-memory` to skip the second (tracemalloc) pass. Pass `--security-cache`
-to benchmark the opt-in content-addressed security cache and
-`--security-workers N` to pin the security worker count (`0` = automatic).
+to benchmark the opt-in content-addressed security cache,
+`--security-workers N` to pin the security worker count (`0` = automatic), and
+`--content-cache-bytes N` to bound the decoded-text cache (for example `0` to
+measure without cached text). `process_peak_rss_mb` is still reported with
+`--no-memory`; it is a process-lifetime peak, so it is an upper-bound diagnostic
+rather than the memory added by a single scan.
 CI runs a small smoke benchmark and uploads its JSON; it does not enforce
 wall-clock thresholds because shared runners vary in speed. Compare results on
 the same machine with the same seed.

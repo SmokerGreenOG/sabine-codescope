@@ -12,6 +12,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import os
 import platform
 import random
 import statistics
@@ -153,6 +154,50 @@ def generate_project(root: Path, files: int = DEFAULT_FILES, seed: int = DEFAULT
     }
 
 
+def _process_peak_rss_mb() -> float | None:
+    """Best-effort OS peak resident memory of this benchmark process.
+
+    Unlike tracemalloc this includes untraced interpreter structures and
+    C-level allocations, but is a process-lifetime peak (including generated
+    files and imports). It is an upper-bound diagnostic, not the scan-only
+    delta.
+    """
+    try:
+        if os.name == "nt":
+            import ctypes
+            from ctypes import wintypes
+
+            class _ProcessMemoryCounters(ctypes.Structure):
+                _fields_ = [
+                    ("cb", wintypes.DWORD),
+                    ("PageFaultCount", wintypes.DWORD),
+                    ("PeakWorkingSetSize", ctypes.c_size_t),
+                    ("WorkingSetSize", ctypes.c_size_t),
+                    ("QuotaPeakPagedPoolUsage", ctypes.c_size_t),
+                    ("QuotaPagedPoolUsage", ctypes.c_size_t),
+                    ("QuotaPeakNonPagedPoolUsage", ctypes.c_size_t),
+                    ("QuotaNonPagedPoolUsage", ctypes.c_size_t),
+                    ("PagefileUsage", ctypes.c_size_t),
+                    ("PeakPagefileUsage", ctypes.c_size_t),
+                ]
+
+            counters = _ProcessMemoryCounters()
+            counters.cb = ctypes.sizeof(_ProcessMemoryCounters)
+            get_info = ctypes.windll.psapi.GetProcessMemoryInfo
+            get_info.argtypes = [wintypes.HANDLE, ctypes.POINTER(_ProcessMemoryCounters), wintypes.DWORD]
+            get_info.restype = wintypes.BOOL
+            process = ctypes.windll.kernel32.GetCurrentProcess()
+            if get_info(process, ctypes.byref(counters), counters.cb):
+                return round(counters.PeakWorkingSetSize / (1024 * 1024), 3)
+            return None
+        import resource
+        usage = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+        scale = 1024 * 1024 if sys.platform == "darwin" else 1024
+        return round(usage / scale, 3)
+    except Exception:
+        return None
+
+
 def _safe_counts(result: dict) -> dict:
     security = result.get("security") or {}
     dead = result.get("dead_code") or {}
@@ -178,20 +223,28 @@ def _safe_counts(result: dict) -> dict:
 def run_benchmark(files: int = DEFAULT_FILES, seed: int = DEFAULT_SEED,
                   repeats: int = 1, measure_memory: bool = True,
                   security_cache: bool = False,
-                  security_workers: int = 0) -> dict:
+                  security_workers: int = 0,
+                  content_cache_bytes: int | None = None) -> dict:
     """Generate the synthetic project and benchmark ``wrapper.analyze``."""
     if repeats < 1:
         raise ValueError("repeats must be >= 1")
+    if content_cache_bytes is not None and (
+            not isinstance(content_cache_bytes, int) or isinstance(content_cache_bytes, bool)
+            or content_cache_bytes < 0):
+        raise ValueError("content_cache_bytes must be a non-negative integer")
     with tempfile.TemporaryDirectory(prefix="codescope_bench_") as tmp:
         root = Path(tmp) / "project"
         manifest = generate_project(root, files=files, seed=seed)
-        policy = wrapper.ScanPolicy(
-            max_files=BENCHMARK_MAX_FILES,
-            timeout_seconds=BENCHMARK_TIMEOUT_SECONDS,
-            security_cache=security_cache,
-            cache_dir=str(Path(tmp) / "security_cache") if security_cache else None,
-            security_workers=security_workers,
-        )
+        policy_kwargs: dict = {
+            "max_files": BENCHMARK_MAX_FILES,
+            "timeout_seconds": BENCHMARK_TIMEOUT_SECONDS,
+            "security_cache": security_cache,
+            "cache_dir": str(Path(tmp) / "security_cache") if security_cache else None,
+            "security_workers": security_workers,
+        }
+        if content_cache_bytes is not None:
+            policy_kwargs["content_cache_bytes"] = content_cache_bytes
+        policy = wrapper.ScanPolicy(**policy_kwargs)
         timings: list[float] = []
         result: dict = {}
         for _ in range(repeats):
@@ -247,6 +300,7 @@ def run_benchmark(files: int = DEFAULT_FILES, seed: int = DEFAULT_SEED,
                     "timeout_seconds": BENCHMARK_TIMEOUT_SECONDS,
                     "security_cache": bool(security_cache),
                     "security_workers": security_workers,
+                    "content_cache_bytes": policy.content_cache_bytes,
                 },
             },
             "timings": {
@@ -265,6 +319,7 @@ def run_benchmark(files: int = DEFAULT_FILES, seed: int = DEFAULT_SEED,
                 "content_cache_stats": metadata.get("content_cache"),
                 "peak_memory_mb": peak_memory_mb,
                 "memory_measured": bool(measure_memory),
+                "process_peak_rss_mb": _process_peak_rss_mb(),
             },
             "counts": _safe_counts(result),
         }
@@ -286,6 +341,8 @@ def main(argv: list[str] | None = None) -> int:
                         help="enable the optional content-addressed security cache")
     parser.add_argument("--security-workers", type=int, default=0,
                         help="security worker threads; 0 selects automatic (default 0)")
+    parser.add_argument("--content-cache-bytes", type=int, default=None,
+                        help="maximum decoded-text cache bytes per scan (default library policy)")
     args = parser.parse_args(argv)
     if args.files < 1:
         parser.error("--files must be >= 1")
@@ -293,10 +350,14 @@ def main(argv: list[str] | None = None) -> int:
         parser.error("--repeats must be >= 1")
     if args.security_workers < 0:
         parser.error("--security-workers must be >= 0")
+    if args.content_cache_bytes is not None and (
+            args.content_cache_bytes < 0 or args.content_cache_bytes > 1_000_000_000):
+        parser.error("--content-cache-bytes must be between 0 and 1000000000")
     payload = run_benchmark(files=args.files, seed=args.seed, repeats=args.repeats,
                             measure_memory=not args.no_memory,
                             security_cache=args.security_cache,
-                            security_workers=args.security_workers)
+                            security_workers=args.security_workers,
+                            content_cache_bytes=args.content_cache_bytes)
     text = json.dumps(payload, indent=2, sort_keys=True)
     if args.output is not None:
         args.output.parent.mkdir(parents=True, exist_ok=True)

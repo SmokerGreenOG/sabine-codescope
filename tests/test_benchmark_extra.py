@@ -51,6 +51,8 @@ def test_benchmark_output_schema_and_consistency():
     assert timings["analyze_seconds_median"] <= timings["analyze_seconds_max"]
     assert timings["memory_measured"] is False
     assert timings["peak_memory_mb"] is None
+    assert timings["process_peak_rss_mb"] > 0
+    assert "content_cache_bytes" in result["environment"]["policy"]
     assert "security" in timings["module_durations_ms"]
     assert "dead_code" in timings["module_durations_ms"]
     assert result["counts"]["files_total"] == result["generator"]["total_files"]
@@ -71,6 +73,21 @@ def test_benchmark_memory_run_and_reproducible_digest():
     assert result["generator"]["sha256"] == a["sha256"]
     assert result["timings"]["memory_measured"] is True
     assert result["timings"]["peak_memory_mb"] > 0
+
+
+def test_benchmark_content_cache_budget_option():
+    result = bench.run_benchmark(
+        files=10, seed=3, repeats=1, measure_memory=False, content_cache_bytes=0
+    )
+    assert result["environment"]["policy"]["content_cache_bytes"] == 0
+    assert result["timings"]["content_cache_stats"]["max_bytes"] == 0
+    try:
+        bench.run_benchmark(files=5, seed=3, repeats=1, measure_memory=False,
+                            content_cache_bytes=-1)
+    except ValueError as exc:
+        assert "content_cache_bytes" in str(exc)
+    else:
+        raise AssertionError("negative cache budget must be rejected")
 
 
 def test_benchmark_cli_rejects_bad_arguments():

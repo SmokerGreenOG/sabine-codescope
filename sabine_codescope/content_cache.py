@@ -4,6 +4,11 @@ One ``analyze()`` run hands the same source text to security, dead-code,
 complexity and dependency modules when it fits in the per-run budget. This
 avoids decoding and opening the same file several times without keeping an
 unbounded amount of repository content in memory.
+
+The byte budget covers cached decoded text only; dictionary keys, per-file
+stat signatures (used to detect files changing during a scan) and other scan
+structures live outside that budget. Total process memory is therefore not
+capped by ``max_bytes``.
 """
 from __future__ import annotations
 
@@ -25,6 +30,7 @@ class FileContentCache:
             raise ValueError("max_bytes must be a non-negative integer")
         self.max_bytes = max_bytes
         self._entries: "OrderedDict[str, tuple[str, int]]" = OrderedDict()
+        self._signatures: dict[str, tuple[int, int]] = {}
         self._bytes = 0
         self._lock = threading.Lock()
         self.hits = 0
@@ -44,10 +50,21 @@ class FileContentCache:
             self.misses += 1
 
         # Read outside the lock so parallel scanners can overlap file I/O.
-        text = Path(path).read_text(encoding="utf-8", errors="ignore")
+        file_path = Path(path)
+        before = file_path.stat()
+        text = file_path.read_text(encoding="utf-8", errors="ignore")
+        after = file_path.stat()
+        before_sig = (before.st_size, before.st_mtime_ns)
+        after_sig = (after.st_size, after.st_mtime_ns)
+        if before_sig != after_sig:
+            raise OSError(f"File changed while being read: {file_path}")
         size = sys.getsizeof(text)
-        if self.max_bytes > 0 and size <= self.max_bytes:
-            with self._lock:
+        with self._lock:
+            prior = self._signatures.get(key)
+            if prior is not None and prior != after_sig:
+                raise OSError(f"File changed during scan: {file_path}")
+            self._signatures[key] = after_sig
+            if self.max_bytes > 0 and size <= self.max_bytes:
                 old = self._entries.pop(key, None)
                 if old is not None:
                     self._bytes -= old[1]
@@ -71,6 +88,7 @@ class FileContentCache:
                 "entries": len(self._entries),
                 "bytes": self._bytes,
                 "max_bytes": self.max_bytes,
+                "tracked_files": len(self._signatures),
             }
 
 

@@ -56,6 +56,7 @@ class SourceFile:
     ext: str                 # lowercase extension, e.g. '.py'
     language: str            # detected language name, or '' if unknown
     size_bytes: int          # file size in bytes
+    mtime_ns: int = 0        # modification time captured during inventory
 
 
 @dataclass(slots=True)
@@ -368,9 +369,11 @@ def _process_entry(entry: os.DirEntry, state: _CollectState, stack: list,
             return
         state.visited_targets.add(real_key)
 
-    # Get size (follow the link target only when symlinks are followed)
+    # Get size and mtime (follow the link target only when symlinks are followed)
     try:
-        sz = entry.stat(follow_symlinks=state.follow_symlinks).st_size
+        st = entry.stat(follow_symlinks=state.follow_symlinks)
+        sz = st.st_size
+        mtime_ns = getattr(st, "st_mtime_ns", 0)
     except (OSError, PermissionError):
         state.skipped.append(SkippedFile(relative=rel, reason=SkipReason.PERMISSION_DENIED))
         return
@@ -398,6 +401,7 @@ def _process_entry(entry: os.DirEntry, state: _CollectState, stack: list,
         ext=ext_lower,
         language=lang,
         size_bytes=sz,
+        mtime_ns=mtime_ns,
     )
     state.included.append(sf)
     if lang:
@@ -445,3 +449,30 @@ class FileInventory:
     languages: dict[str, int]          # language → file count
     truncated: bool = False            # True when limits capped the result
     errors: list[str] = field(default_factory=list)  # P0.8: non-fatal errors (e.g. permission)
+
+
+def find_changed_files(inventory: "FileInventory") -> list[dict]:
+    """Return tracked files whose size, mtime or presence changed after inventory.
+
+    The check is metadata-based and deliberately cheap: it detects ordinary
+    edits, truncation, replacement and deletion during a scan. Files without a
+    captured mtime (manually built test inventories) are skipped.
+    """
+    changed: list[dict] = []
+    for sf in inventory.included:
+        if not getattr(sf, "mtime_ns", 0):
+            continue
+        try:
+            st = sf.path.stat()
+        except OSError as exc:
+            changed.append({
+                "file": sf.relative,
+                "reason": f"removed or unreadable after inventory ({exc})",
+            })
+            continue
+        if st.st_size != sf.size_bytes or st.st_mtime_ns != sf.mtime_ns:
+            changed.append({
+                "file": sf.relative,
+                "reason": "size or modification time changed since inventory",
+            })
+    return changed

@@ -15,7 +15,7 @@ from importlib.metadata import PackageNotFoundError, version as _v
 try:
     __version__ = _v("sabine-codescope")
 except PackageNotFoundError:
-    __version__ = "2.3.0.post20"  # P0.14: matches pyproject.toml
+    __version__ = "2.3.0.post21"  # P0.14: matches pyproject.toml
 
 from . import dead_code
 from . import deps
@@ -24,7 +24,7 @@ from . import security
 from . import complexity
 from . import health
 from . import report as report_gen
-from .inventory import collect_project_files, FileInventory
+from .inventory import collect_project_files, FileInventory, find_changed_files
 from .context import (
     ScanContext, ScanCancelledError, ScanTimeoutError,
     ModuleExecution, run_module,
@@ -32,7 +32,7 @@ from .context import (
 )
 from .suppression import load_suppressions, filter_suppressed
 from .baseline import load_baseline, save_baseline, compute_delta
-from .content_cache import FileContentCache
+from .content_cache import DEFAULT_CONTENT_CACHE_BYTES, FileContentCache
 from .security_cache import SecurityScanCache
 
 
@@ -54,6 +54,9 @@ class ScanPolicy:
         self.security_cache = kwargs.get("security_cache", False)
         self.cache_dir = kwargs.get("cache_dir", None)
         self.security_workers = kwargs.get("security_workers", 0)
+        self.content_cache_bytes = kwargs.get(
+            "content_cache_bytes", DEFAULT_CONTENT_CACHE_BYTES
+        )
 
     def validate(self) -> list[str]:
         """P0.5 R4: Validate all policy values. Returns list of error messages.
@@ -64,7 +67,8 @@ class ScanPolicy:
         # P0 R6: Check for unknown keys
         known = {"max_files", "max_total_bytes", "max_file_bytes",
                  "timeout_seconds", "follow_symlinks",
-                 "security_cache", "cache_dir", "security_workers"}
+                 "security_cache", "cache_dir", "security_workers",
+                 "content_cache_bytes"}
         # Use internal attribute to detect unknown kwargs
         for key in getattr(self, '_raw_kwargs', {}):
             if key not in known:
@@ -109,6 +113,14 @@ class ScanPolicy:
             errors.append(f"security_workers must be >= 0, got {sw}")
         elif sw > 32:
             errors.append(f"security_workers must be <= 32, got {sw}")
+
+        ccb = self.content_cache_bytes
+        if not isinstance(ccb, int) or isinstance(ccb, bool):
+            errors.append(f"content_cache_bytes must be an integer, got {type(ccb).__name__}: {ccb}")
+        elif ccb < 0:
+            errors.append(f"content_cache_bytes must be >= 0, got {ccb}")
+        elif ccb > 1_000_000_000:
+            errors.append(f"content_cache_bytes must be <= 1000000000, got {ccb}")
 
         return errors
 
@@ -204,6 +216,7 @@ def analyze(project_path: str, include_git: bool = True, include_security: bool 
             "follow_symlinks": policy.follow_symlinks,
             "security_cache": policy.security_cache,
             "security_workers": policy.security_workers,
+            "content_cache_bytes": policy.content_cache_bytes,
         },
     }
 
@@ -220,6 +233,7 @@ def analyze(project_path: str, include_git: bool = True, include_security: bool 
     timed_out = False
     analysis_complete = True
     inventory: FileInventory | None = None
+    changed_files: list[dict] = []
 
     # ── P0.9: Outer try/finally — ALWAYS unregister ────────────────
     try:
@@ -279,7 +293,7 @@ def analyze(project_path: str, include_git: bool = True, include_security: bool 
             result[key] = dict(default)
 
         # ── Phase 2: Run analyzer modules ──────────────────────────
-        content_cache = FileContentCache()
+        content_cache = FileContentCache(max_bytes=policy.content_cache_bytes)
         scan_cache = None
         if include_security and policy.security_cache:
             try:
@@ -412,6 +426,33 @@ def analyze(project_path: str, include_git: bool = True, include_security: bool 
             if result.get("security", {}).get("files_processed", 0) == 0:
                 result.setdefault("security", {})["risk"] = "UNKNOWN"
 
+        # P0.16: Detect files modified, removed or replaced between inventory
+        # and the end of the analysis. Metadata-based and cheap; changed files
+        # make the scan partial instead of returning a trustworthy clean result.
+        if inventory is not None and not cancelled and not timed_out:
+            try:
+                changed_files = find_changed_files(inventory)
+            except Exception as exc:  # defensive: stability check is best-effort
+                warnings.append({
+                    "file": str(root), "module": "inventory",
+                    "error": f"File stability check failed: {type(exc).__name__}: {exc}",
+                })
+            if changed_files:
+                analysis_complete = False
+                for item in changed_files[:20]:
+                    warnings.append({
+                        "file": item["file"],
+                        "module": "inventory",
+                        "error": f"File changed during scan: {item['reason']}",
+                    })
+                errors.append(
+                    f"Scan is incomplete: {len(changed_files)} file(s) changed "
+                    "during the scan; results may be inconsistent"
+                )
+                sec = result.setdefault("security", {})
+                if sec.get("status") != "not_run":
+                    sec["risk"] = "UNKNOWN"
+
         # ── P0.9: Build module stats + separate skipped from errors ──
         module_stats = {}
         for name, mr in module_results.items():
@@ -442,6 +483,10 @@ def analyze(project_path: str, include_git: bool = True, include_security: bool 
 
         # Filter security
         _apply_suppression_filters(result, suppressions)
+        if changed_files:
+            sec_result = result.setdefault("security", {})
+            if sec_result.get("status") != "not_run":
+                sec_result["risk"] = "UNKNOWN"
 
         # Health score
         scan_ctx.checkpoint()
@@ -473,6 +518,8 @@ def analyze(project_path: str, include_git: bool = True, include_security: bool 
             "module_stats": module_stats,
             "warnings": warnings[:50],
             "errors": errors,
+            "files_changed_during_scan": len(changed_files),
+            "files_changed_detail": changed_files[:20],
             "skipped": skipped,  # P0.9: new field for intentional exclusions
             "duration_ms": round((time.monotonic() - t0) * 1000),
             "scanner_versions": scanner_versions,
