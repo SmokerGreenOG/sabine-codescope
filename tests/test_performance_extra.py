@@ -160,8 +160,8 @@ def test_security_cache_hits_invalidates_and_never_stores_raw_secret(tmpdir_path
     assert len(payload["entries"]) == 2
     key_file = tmpdir_path / ".cache.cache.key"
     assert key_file.exists() and len(key_file.read_bytes()) == 32
-    assert key_file.parent == tmpdir_path.resolve()
-    assert not key_file.is_relative_to(cache_dir)
+    assert os.path.samefile(key_file.parent, tmpdir_path)
+    assert not key_file.resolve().is_relative_to(cache_dir.resolve())
 
     second = wrapper.analyze(str(root), include_git=False, include_reports=False, policy=policy)
     s2 = second["security"]
