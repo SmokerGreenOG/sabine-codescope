@@ -1,5 +1,38 @@
 # Changelog
 
+## [2.4.0rc1] — 2026-12-22
+
+- Added optional offline retrieval learning with validation and rollback.
+- Improved file selection for ambiguous Python symbols and compact context
+  pages. Use the bundled reader for compressed pages with inline suffixes.
+- Added adaptive repair context and read-only checks for proposed edits.
+
+- Enforced review before staging in AgentTask.submit and added read-only CLI,
+  Sabine plugin and digest-based ToolCase review interfaces.
+- Added Project.review_symbol_edit for read-only review of single-function Python
+  edits. Keep the original task symbol fixed across secondary context lookups
+  and check the returned matches flag before staging or running tests.
+- Removed the mandatory Git download. Standalone installs use the pinned MIT
+  API fallback while hosts retain their shared API types.
+- Added local Git object comparisons, scoped Python aliases, signature shape
+  changes, symbol caller chains, configuration links, NUI script links and
+  grouped FiveM dependencies, globs and callbacks.
+- Added Markdown and SARIF observations, retrieval replay and regression tests.
+- Verified the bytes parsed from snapshots, constrained link traversal and
+  filtered sensitive structural names. Refresh dev1 indexes with update.
+- Added an independent adapter test lane in the companion development branch.
+
+## [2.4.0.dev1] — Unreleased
+
+- Added optional authenticated schema 1 structural snapshots, bounded file
+  reads, incremental parsing, move hints, generation comparison and recovery.
+- Added local dependency, impact, test selection, architecture, FiveM,
+  redacted context and JSON CLI operations. See DEVELOPMENT.md for limits.
+- Added benchmark and installed ToolCase smoke scripts. Existing analyzers,
+  plugin contracts, security cache and dependencies remain separate.
+- Adapter 0.1.0 contains an integration assertion pinned to 2.3.0.post21.
+  The development version deliberately reports its actual package version.
+
 ## [2.3.0.post21] — 2026-12-19
 
 ### Hardening: cache trust, concurrent cache use, memory and mid-scan changes (post21)

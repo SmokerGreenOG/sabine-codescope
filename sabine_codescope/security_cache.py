@@ -178,6 +178,16 @@ def _read_key_file(path: Path) -> Optional[bytes]:
     return None
 
 
+def _read_published_key(path: Path) -> bytes:
+    # Exclusive-create fallbacks may be visible before the writer has flushed.
+    for _ in range(20):
+        data = _read_key_file(path)
+        if data is not None:
+            return data
+        time.sleep(0.01)
+    raise ValueError(f"cache key file is invalid or unreadable: {path}")
+
+
 def _load_or_create_key(path: Path) -> bytes:
     """Load the per-user key or create it atomically without clobbering a race."""
     path = Path(path)
@@ -185,10 +195,10 @@ def _load_or_create_key(path: Path) -> bytes:
     if existing is not None:
         return existing
     if path.exists():
-        raise ValueError(f"cache key file is invalid: {path}")
+        # A concurrent creator may have published after the initial miss.
+        return _read_published_key(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     key = secrets.token_bytes(CACHE_KEY_BYTES)
-    created = False
     fd, tmp_name = tempfile.mkstemp(
         prefix=path.name + ".", suffix=".tmp", dir=str(path.parent)
     )
@@ -199,9 +209,8 @@ def _load_or_create_key(path: Path) -> bytes:
             os.fsync(handle.fileno())
         try:
             os.link(tmp_name, str(path))
-            created = True
         except FileExistsError:
-            created = False
+            pass
         except OSError:
             # Filesystems without hard-link support: exclusive direct create.
             try:
@@ -210,24 +219,15 @@ def _load_or_create_key(path: Path) -> bytes:
                     handle2.write(key)
                     handle2.flush()
                     os.fsync(handle2.fileno())
-                created = True
-            except FileExistsError:
-                created = False
             except OSError:
-                created = False
+                # Read only a complete published key, including a competing writer's.
+                pass
     finally:
         try:
             os.unlink(tmp_name)
         except OSError:
             pass
-    for _ in range(20):
-        data = _read_key_file(path)
-        if data is not None:
-            return data
-        if created:
-            return key
-        time.sleep(0.01)
-    raise ValueError(f"cache key file is invalid or unreadable: {path}")
+    return _read_published_key(path)
 
 
 def _canonical_bytes(payload: dict) -> bytes:

@@ -3,7 +3,7 @@ import pathlib
 import tempfile
 import time
 
-from sabine_tool_api import ToolRequest
+from sabine_codescope.plugin import ToolRequest
 
 from sabine_codescope import context as ctxmod
 from sabine_codescope import plugin, wrapper
@@ -26,7 +26,7 @@ def test_metadata_probe_and_factory():
     md = plugin.METADATA
     assert md.tool_id == "codescope"
     assert md.operations == ("analyze", "quick_health", "scan_security",
-                             "find_dead_code", "version")
+                             "find_dead_code", "version", "review_edit")
     assert md.supported_platforms == ("windows", "linux", "macos")
     assert md.requires_network is False and md.executes_external_code is True
     assert md.plugin_version

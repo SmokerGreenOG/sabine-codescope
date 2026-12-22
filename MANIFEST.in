@@ -3,3 +3,4 @@ include README.md
 include CHANGELOG.md
 recursive-include benchmarks *.py *.md
 recursive-include tests *.py
+include DEVELOPMENT.md SECURITY.md .gitignore

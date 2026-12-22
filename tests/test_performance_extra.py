@@ -239,6 +239,23 @@ def test_tampered_cache_is_rejected_and_rescanned(tmpdir_path):
     assert loaded.stats()["misses"] == 2 and loaded.stats()["hits"] == 0
 
 
+def test_cache_key_published_during_first_read(tmpdir_path, monkeypatch):
+    path = tmpdir_path / "concurrent.key"
+    read = scache._read_key_file
+    published = bytes(range(scache.CACHE_KEY_BYTES))
+
+    def publish_after_miss(target):
+        data = read(target)
+        if data is None:
+            with target.open("xb") as writer:
+                writer.write(published)
+        return data
+
+    monkeypatch.setattr(scache, "_read_key_file", publish_after_miss)
+    assert scache._load_or_create_key(path) == published
+    assert path.read_bytes() == published
+
+
 def test_invalid_cache_key_file_fails_closed(tmpdir_path):
     root = tmpdir_path / "p"
     cache_dir = tmpdir_path / "cache"

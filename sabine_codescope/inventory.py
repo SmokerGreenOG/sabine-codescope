@@ -26,6 +26,22 @@ SKIP_DIRS: frozenset[str] = frozenset({
     '.tox', '.eggs', 'site-packages', '.pytest_cache', '.mypy_cache',
 })
 
+def _source_package(parts, has_init):
+    """Admit nested package directories under build, never root build output."""
+    start = parts.index("build")
+    return start > 0 and all(has_init(parts[:i]) for i in range(start, len(parts) + 1))
+
+
+def _regular_init(root, parts):
+    try:
+        info = root.joinpath(*parts, "__init__.py").stat(follow_symlinks=False)
+        return _stat.S_ISREG(info.st_mode) and not (
+            getattr(info, "st_file_attributes", 0) & _stat.FILE_ATTRIBUTE_REPARSE_POINT
+        )
+    except OSError:
+        return False
+
+
 # ── Language detection by extension ──────────────────────────────────
 
 _EXT_LANG: dict[str, str] = {
@@ -126,6 +142,9 @@ def collect_project_files(
         context=context,
     )
 
+    # Opt-in structural indexes can exclude generated analysis artifacts.
+    state.generated_dirs = getattr(policy, 'generated_dirs', ())
+
     # Walk the root directory entries
     try:
         entries = sorted(os.scandir(root), key=_entry_sort_key)
@@ -175,6 +194,7 @@ class _CollectState:
         self.max_total_bytes = max_total_bytes
         self.follow_symlinks = follow_symlinks
         self.include_hidden = include_hidden
+        self.generated_dirs = ()
         self.context = context  # P0 R5: ScanContext for cancellation/timeout
         self.included: list[SourceFile] = []
         self.skipped: list[SkippedFile] = []
@@ -322,7 +342,12 @@ def _process_entry(entry: os.DirEntry, state: _CollectState, stack: list,
 
     # ── Directories: push children onto stack (iterative) ──────────
     if entry.is_dir(follow_symlinks=False):
-        if name in SKIP_DIRS:
+        if name in state.generated_dirs or (name in SKIP_DIRS and name != "build"):
+            return
+        parts = rel.split("/")
+        if "build" in parts and not _source_package(
+            parts, lambda package: _regular_init(state.root, package)
+        ):
             return
         try:
             children = sorted(os.scandir(entry.path), key=_entry_sort_key)
@@ -339,6 +364,8 @@ def _process_entry(entry: os.DirEntry, state: _CollectState, stack: list,
         return
 
     # ── It's a file ──────────────────────────────────────────────
+    if "build" in rel.split("/")[:-1] and not name.endswith(".py"):
+        return
     state.total_discovered += 1
 
     # Ensure it's a regular file (handles broken links, sockets, devices)

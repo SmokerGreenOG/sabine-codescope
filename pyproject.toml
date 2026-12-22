@@ -4,20 +4,27 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "sabine-codescope"
-version = "2.3.0.post21"
+version = "2.4.0rc1"
+readme = "README.md"
 description = "Sabine Core — Codebase intelligence and verified project health analysis."
 requires-python = ">=3.10"
 license = "MIT"
 authors = [{name = "SmokerGreenOG"}]
-dependencies = [
-    "sabine-tool-api @ git+https://github.com/SmokerGreenOG/sabine-tool-api.git@ddf31d4036440e4fc4b86c51526c85d952a4ea82",
-]
+dependencies = []
+license-files = ["LICENSE", "sabine_codescope/_vendor/LICENSE.sabine-tool-api"]
 keywords = ["code-analysis", "code-health", "project-structure", "dead-code", "git-analytics"]
 classifiers = [
     "Development Status :: 4 - Beta",
     "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
     "Topic :: Software Development :: Quality Assurance",
 ]
+
+[project.urls]
+Repository = "https://github.com/SmokerGreenOG/sabine-codescope"
 
 [project.entry-points."sabine_core.tools"]
 codescope = "sabine_codescope.plugin:create_plugin"
@@ -35,9 +42,15 @@ dev = [
     "pytest-cov>=5",
 ]
 
+[tool.setuptools]
+include-package-data = false
+
 [tool.setuptools.packages.find]
 include = ["sabine_codescope*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 addopts = "-ra --strict-markers"
+
+[project.scripts]
+codescope = "sabine_codescope.cli:main"

@@ -14,3 +14,14 @@ __version__ = _wrapper_version
 __all__ = ["analyze", "quick_health", "scan_security", "find_dead_code", "version",
            "report", "inventory", "context", "fingerprint", "suppression", "baseline",
            "__version__"]
+
+from .index import build_index, update_index, open_index
+from .graph import compare_snapshots
+from .agent import AgentTask, EditRejected, review_agent_edit
+from .revisions import compare_revisions
+
+__all__ += ["AgentTask", "EditRejected", "review_agent_edit", "build_index", "update_index", "open_index", "compare_snapshots", "compare_revisions"]
+
+from .repair_context import RepairPlan, RepairResponse
+
+__all__ += ["RepairPlan", "RepairResponse"]

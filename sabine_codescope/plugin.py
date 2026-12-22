@@ -6,23 +6,30 @@ Signed: SmokerGreenOG
 from pathlib import Path
 from importlib.metadata import PackageNotFoundError, version as _pkg_version
 
-from sabine_tool_api import (
-    ToolMetadata, ToolRequest, ToolResult, ToolStatus,
-    SabineToolPlugin,
-)
+try:
+    from sabine_tool_api import (
+        ToolMetadata, ToolRequest, ToolResult, ToolStatus, SabineToolPlugin,
+    )
+except ModuleNotFoundError as exc:
+    if exc.name != "sabine_tool_api":
+        raise
+    from ._vendor.sabine_tool_api import (
+        ToolMetadata, ToolRequest, ToolResult, ToolStatus, SabineToolPlugin,
+    )
+
 
 # ── Version: single source of truth (package metadata) ──
 
 try:
     _PLUGIN_VERSION = _pkg_version("sabine-codescope")
 except PackageNotFoundError:
-    _PLUGIN_VERSION = "2.3.0.post21"  # P0.14: matches pyproject + wrapper fallback
+    _PLUGIN_VERSION = "2.4.0rc1"  # P0.14: matches pyproject + wrapper fallback
 
 METADATA = ToolMetadata(
     tool_id="codescope",
     display_name="CodeScope Codebase Intelligence",
     plugin_version=_PLUGIN_VERSION,
-    operations=("analyze", "quick_health", "scan_security", "find_dead_code", "version"),
+    operations=("analyze", "quick_health", "scan_security", "find_dead_code", "version", "review_edit"),
     supported_platforms=("windows", "linux", "macos"),
     requires_network=False,
     executes_external_code=True,   # P0.8: Git CLI subprocess
@@ -51,6 +58,8 @@ def execute(request: ToolRequest) -> ToolResult:
         return _scan_security(request)
     elif request.operation == "find_dead_code":
         return _find_dead_code(request)
+    elif request.operation == "review_edit":
+        return _review_edit(request)
     elif request.operation == "version":
         return _get_version()
     return ToolResult(
@@ -58,6 +67,29 @@ def execute(request: ToolRequest) -> ToolResult:
         error_code="UNKNOWN_OPERATION",
         error_message=f"Unknown operation: {request.operation}",
     )
+
+
+def _review_edit(request):
+    from . import AgentTask, EditRejected
+
+    args = request.arguments
+    try:
+        if not isinstance(args, dict) or set(args) - {"project_path", "file", "candidate"}:
+            raise ValueError("invalid proposal")
+        root = request.project_path or args.get("project_path")
+        if not root or not isinstance(args["candidate"], str):
+            raise ValueError("invalid proposal")
+        if len(args["candidate"]) > 1_000_000:
+            raise ValueError("oversized proposal")
+        task = AgentTask.from_host(root)
+        decision = task.review(args["file"], args["candidate"].encode("utf-8"))
+    except EditRejected as exc:
+        return ToolResult(success=False, tool_id="codescope", operation="review_edit",
+                          data=exc.decision, error_code="EDIT_REJECTED", error_message=str(exc))
+    except (OSError, ValueError, TypeError, KeyError, RuntimeError):
+        return ToolResult(success=False, tool_id="codescope", operation="review_edit",
+                          error_code="REVIEW_UNAVAILABLE", error_message="Cannot verify proposal")
+    return ToolResult(success=True, tool_id="codescope", operation="review_edit", data=decision)
 
 
 def _validate_project_path(project_path) -> tuple[bool, str, str]:

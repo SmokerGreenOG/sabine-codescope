@@ -32,3 +32,9 @@ Thumbs.db
 
 # Sabine
 .sabine/
+
+# Local project intelligence
+/.context-cache/
+/.contextcacheignore
+/context-cache.config.json
+/psi-out/

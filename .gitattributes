@@ -1,0 +1,2 @@
+sabine_codescope/_vendor/sabine_tool_api.py -text whitespace=-trailing-space
+sabine_codescope/_vendor/LICENSE.sabine-tool-api -text
