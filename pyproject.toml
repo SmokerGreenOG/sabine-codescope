@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "sabine-codescope"
-version = "2.4.0rc1"
+version = "2.4.0"
 readme = "README.md"
 description = "Sabine Core — Codebase intelligence and verified project health analysis."
 requires-python = ">=3.10"
@@ -14,7 +14,7 @@ dependencies = []
 license-files = ["LICENSE", "sabine_codescope/_vendor/LICENSE.sabine-tool-api"]
 keywords = ["code-analysis", "code-health", "project-structure", "dead-code", "git-analytics"]
 classifiers = [
-    "Development Status :: 4 - Beta",
+    "Development Status :: 5 - Production/Stable",
     "Programming Language :: Python :: 3",
     "Programming Language :: Python :: 3.10",
     "Programming Language :: Python :: 3.11",

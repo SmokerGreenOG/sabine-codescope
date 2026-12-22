@@ -1,5 +1,9 @@
 # Changelog
 
+## [2.4.0] — 2026-12-22
+
+- Stable release of 2.4.0rc1. Runtime changes since the candidate are limited to version metadata.
+
 ## [2.4.0rc1] — 2026-12-22
 
 - Added optional offline retrieval learning with validation and rollback.

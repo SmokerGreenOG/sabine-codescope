@@ -23,7 +23,7 @@ except ModuleNotFoundError as exc:
 try:
     _PLUGIN_VERSION = _pkg_version("sabine-codescope")
 except PackageNotFoundError:
-    _PLUGIN_VERSION = "2.4.0rc1"  # P0.14: matches pyproject + wrapper fallback
+    _PLUGIN_VERSION = "2.4.0"  # P0.14: matches pyproject + wrapper fallback
 
 METADATA = ToolMetadata(
     tool_id="codescope",

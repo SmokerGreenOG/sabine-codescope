@@ -30,13 +30,13 @@ measure full rewrite and in-memory graph costs before choosing random access.
 Risks include ambiguous imports, incomplete dynamic dispatch, parser availability,
 concurrent source changes, large graphs and stale snapshots. Full security,
 cross-platform and scale acceptance remains pending.
-## Using 2.4.0rc1
+## Using 2.4.0
 
 Install the wheel in a fresh Python 3.10–3.13 environment. The base wheel needs no external packages. Analysis requires no network,
 model, GPU, database server or ToolCase installation.
 
 ```sh
-python -m pip install ./sabine_codescope-2.4.0rc1-py3-none-any.whl
+python -m pip install ./sabine_codescope-2.4.0-py3-none-any.whl
 codescope index .
 codescope update .
 codescope symbols . --symbol analyze
@@ -269,7 +269,7 @@ reported post20. No change was made to the existing analyzers. A controlled
 isolation run and detection accuracy corpus remain necessary. No model or
 agent token savings were measured.
 
-## Release candidate operations
+## Release operations
 
 - Run `codescope regressions . --revisions main HEAD` or
   `compare_revisions(root, before, after)` in a trusted local Git repository.
