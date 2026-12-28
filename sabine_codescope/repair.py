@@ -399,11 +399,11 @@ def _type_gaps(parameters, examples):
 
 
 def repair_return(task, propose, validate, stage, attempts, examples, mask_constant=False,
-                  context_mode=None, context_bytes=16384, output_limit=16384):
+                  context_mode=None, context_bytes=16384, output_limit=16384, *, offline=False):
     from .repair_context import RepairResponse, plan_return
     from ._patterns import hypotheses
 
-    if type(attempts) is not int or not 1 <= attempts <= 3:
+    if type(attempts) is not int or not (0 if offline else 1) <= attempts <= 3:
         raise ValueError("attempts must be between 1 and 3")
     if type(mask_constant) is not bool:
         raise ValueError("mask_constant must be a boolean")
@@ -418,7 +418,10 @@ def repair_return(task, propose, validate, stage, attempts, examples, mask_const
                            context_bytes, output_limit, False)
         evidence = plan.evidence
         request = plan.context if text_callback else plan
-    inferred = tuple(dict.fromkeys(hypotheses(context, examples, allow_pair=mask_constant)))[:8]
+    options = hypotheses(context, examples, allow_pair=mask_constant, offline=offline)
+    inferred = tuple(dict.fromkeys(options))[:8]
+    if offline and not inferred:
+        _reject("insufficient_evidence")
     observed = ()
     required = set()
     integers = set()
@@ -518,6 +521,8 @@ def repair_return(task, propose, validate, stage, attempts, examples, mask_const
             if context_mode != "legacy":
                 decision["impacted"] = plan.impacted
                 decision["missing_context"] = plan.missing
+            if offline:
+                decision["llm_api_calls"] = 0
             if warnings:
                 decision["observation_gaps"] = tuple(warnings)
             if validate(path, candidate, decision) is True:

@@ -88,7 +88,11 @@ def _outside_body(raw, definition):
     # AST columns count UTF-8 bytes. Preserve BOM, CRLF and final newline.
     lines = re.split(rb"(?<=\n)|(?<=\r)(?!\n)", raw)
     first = node.body[0]
-    start = sum(map(len, lines[: first.lineno - 1])) + first.col_offset
+    # A nested definition starts with its decorators. The outer function's
+    # own decorators and signature must always remain outside the editable span.
+    decorators = getattr(first, "decorator_list", ())
+    start_line = decorators[0].lineno if decorators else first.lineno
+    start = sum(map(len, lines[: start_line - 1])) + first.col_offset
     end = sum(map(len, lines[: node.end_lineno - 1])) + node.end_col_offset
     if raw.startswith(b"\xef\xbb\xbf"):
         start += 3 * (first.lineno == 1)
@@ -142,11 +146,28 @@ class Project:
     @query
     def review_symbol_edit(self, symbol, path, candidate):
         """Check proposed file bytes against the original task symbol, without writing."""
+        return self._review_edit(symbol, path, candidate, functions_only=False)
+
+    @query
+    def _review_function_edit(self, symbol, path, candidate):
+        """For function-specific tasks, exclude unrelated variable names only."""
+        return self._review_edit(symbol, path, candidate, functions_only=True)
+
+    @query
+    def _review_diagnostic(self, symbol, path, candidate, anchor):
+        """Check against the unique diagnostic site selected before validation."""
+        return self._review_edit(symbol, path, candidate, functions_only=False, anchor=anchor)
+
+    def _review_edit(self, symbol, path, candidate, *, functions_only, anchor=None):
         if not (
             isinstance(symbol, str) and isinstance(path, str) and isinstance(candidate, bytes)
         ):
             raise TypeError("expected a symbol, an indexed path and candidate bytes")
         definitions = self.query_symbols(symbol)["items"]
+        if anchor is not None:
+            definitions = [s for s in definitions if (s["file"], s["line"]) == anchor]
+        if functions_only:
+            definitions = [s for s in definitions if s["kind"] != "variable"]
         result = {"matches": False, "tests_executed": False}
         if len(definitions) != 1:
             return dict(result, reason="ambiguous" if definitions else "unknown")

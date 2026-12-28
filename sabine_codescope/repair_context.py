@@ -22,6 +22,15 @@ class RepairPlan:
     impacted: tuple = ()
     evidence: tuple = ()
 
+    def measure(self, count_tokens):
+        """Measure locally with a trusted tokenizer. Output budgets are not usage."""
+        tokens = count_tokens(self.context)
+        if type(tokens) is not int or tokens < 0:
+            raise ValueError("expected a nonnegative token count")
+        return {"mode": self.mode, "context_bytes": len(self.context.encode()),
+                "context_tokens": tokens, "output_limit": self.max_tokens,
+                "missing": len(self.missing), "omitted": len(self.omitted)}
+
 
 @dataclass(frozen=True)
 class RepairResponse:
@@ -38,6 +47,25 @@ class RepairResponse:
         message = choice.get("message")
         text = message.get("content") if isinstance(message, dict) else None
         return cls(text if isinstance(text, str) else "", choice.get("finish_reason"))
+
+    @staticmethod
+    def usage(response):
+        """Read optional counters from a host receipt. Never infer missing usage."""
+        usage = response.get("usage") if isinstance(response, dict) else None
+        if not isinstance(usage, dict):
+            return None
+        details = usage.get("completion_tokens_details") or {}
+        if not isinstance(details, dict):
+            raise ValueError("invalid token details")
+        prompt = usage.get("prompt_tokens")
+        completion = usage.get("completion_tokens")
+        reasoning = details.get("reasoning_tokens")
+        if any(type(n) is not int or n < 0 for n in (prompt, completion)):
+            raise ValueError("invalid token usage")
+        if reasoning is not None and (type(reasoning) is not int or not 0 <= reasoning <= completion):
+            raise ValueError("invalid reasoning usage")
+        return {"prompt": prompt, "completion": completion, "reasoning": reasoning,
+                "total": prompt + completion}
 
     @property
     def truncated(self):

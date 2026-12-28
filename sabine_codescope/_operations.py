@@ -273,3 +273,16 @@ def _composed_text(name, pairs):
             matches.append(order)
     if len(matches) == 1:
         yield name + "".join(f".replace({u!r}, {v!r})" for u, v in matches[0])
+
+def numeric_unary(name, pairs):
+    """Require distinguishing evidence on both sides of zero."""
+    if len(pairs) < 3 or not all(type(x) in (int, float) and type(y) is type(x) for x, y in pairs):
+        return
+    if not (any(x < 0 for x, _ in pairs) and any(x > 0 for x, _ in pairs)):
+        return
+    for template, operation in (("-{}", operator.neg), ("abs({})", abs),
+                                ("-abs({})", lambda x: -abs(x)), ("~{}", operator.invert)):
+        if operation is operator.invert and not all(type(x) is int for x, _ in pairs):
+            continue
+        if all(_equal(operation(x), y) for x, y in pairs):
+            yield template.format(name)

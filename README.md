@@ -18,12 +18,27 @@ evaluate local retrieval policies. No model or network is required.
 See [offline learning and validation](DEVELOPMENT.md#offline-learning-and-validation)
 for modes, budgets, trusted references, inspection and rollback.
 
-## Stable release
+## Version 2.5.0
 
-See `DEVELOPMENT.md` in the 2.4.0 source archive for the opt-in index, graph, FiveM
-checks, context budgets, limitations and local measurements. Install this
-checkout with `python -m pip install .` to test the release. The GitHub
-commands below install the default branch.
+Download the wheel or source archive from the
+[GitHub release](https://github.com/SmokerGreenOG/sabine-codescope/releases/tag/v2.5.0).
+See [DEVELOPMENT.md](DEVELOPMENT.md) for indexing, graph analysis, FiveM
+checks, context budgets and limitations.
+
+### Offline repair
+
+Repair suggestions are experimental and opt-in. Keep independent validation
+and human review in the loop. CodeScope may decline ambiguous changes or
+redact a sensitive field. An accepted suggestion still needs project tests.
+
+Use `project.agent_task(symbol).repair_keyword(validate, stage)` for a single
+invalid Python keyword argument. The checker reads the indexed signature,
+checks possible bindings and can learn from valid calls in the same scope.
+Use `task.repair_diagnostic(validate, stage)` for a missing Python f-string
+prefix in a diagnostic. Check the message and its privacy implications before
+staging. Use `task.infer_return(validate, stage, examples=observations)` to propose
+return expressions from trusted observations without a model. See
+[limits and host responsibilities](DEVELOPMENT.md#offline-repair-validation).
 
 ### Reviewing agent edits
 
@@ -166,7 +181,7 @@ does not run generated code or write a repair. This Python helper is opt-in.
 
 ```bash
 # Offline installation of the release wheel
-python -m pip install --no-index ./sabine_codescope-2.4.0-py3-none-any.whl
+python -m pip install --no-index ./sabine_codescope-2.5.0-py3-none-any.whl
 
 # Public default branch (may differ from the release)
 pip install "git+https://github.com/SmokerGreenOG/sabine-codescope.git"
@@ -200,7 +215,7 @@ print(f"Health: {result['health_score']['score']}/100 ({result['health_score']['
 
 ## Dependencies
 
-- **Runtime** uses the standard library. The plugin prefers the installed host `sabine_tool_api` and otherwise uses a private MIT copy at `ddf31d4036440e4fc4b86c51526c85d952a4ea82`. The wheel installs offline with `python -m pip install --no-index path/to/sabine_codescope-2.4.0-py3-none-any.whl`.
+- **Runtime** uses the standard library. The plugin prefers the installed host `sabine_tool_api` and otherwise uses a private MIT copy at `ddf31d4036440e4fc4b86c51526c85d952a4ea82`. The wheel installs offline with `python -m pip install --no-index path/to/sabine_codescope-2.5.0-py3-none-any.whl`.
 - **Optional**: Git CLI (for git churn analysis)
 - **Optional extra** `[parsers]`: `tree-sitter`, `tree-sitter-python`, `tree-sitter-javascript`, `tree-sitter-typescript` (for AST-level JS/TS/Python parsing — falls back to regex when absent). Python 3.10 resolves an older compatible `tree-sitter` release; Python 3.11+ uses current releases.
 

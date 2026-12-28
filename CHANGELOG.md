@@ -1,5 +1,20 @@
 # Changelog
 
+## [2.5.0] — 2026-12-28
+
+- Add opt-in offline proposals for Python keyword corrections, diagnostic
+  interpolation, value interpolation and return expressions.
+- Use evidence from local control flow, call sites and file operations to
+  check proposals. Recheck source dependencies before staging changes.
+- Add optional learning from approved modules with separate validation
+  projects. Independent host checks remain mandatory.
+- Support location-scoped diagnostic review and static redaction without
+  evaluating sensitive expressions.
+- Add context measurements and optional token receipt accounting.
+
+The repair APIs are experimental. A proposal may require review or be
+declined. The caller remains responsible for testing and applying changes.
+
 ## [2.4.0] — 2026-12-22
 
 - Stable release of 2.4.0rc1. Runtime changes since the candidate are limited to version metadata.

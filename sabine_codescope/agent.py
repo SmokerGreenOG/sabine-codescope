@@ -64,6 +64,28 @@ class AgentTask:
         return plan_return(self, _target(self, mask_constant), mode, context_bytes,
                            output_limit, previous_truncated, priority=_priority)
 
+    def repair_diagnostic(self, validate, stage, *, privacy_review=None, redact_sensitive=False, site=None):
+        """Review one diagnostic, optionally scoped to an indexed (path, literal line)."""
+        from ._diagnostic import repair_diagnostic
+        return repair_diagnostic(self, validate, stage, privacy_review=privacy_review,
+                                 redact_sensitive=redact_sensitive, site=site)
+
+    def repair_interpolation(self, validate, stage, *, review, context_review=None, repair_policy=None):
+        """Check a diagnostic or structurally supported value with mandatory host review."""
+        from ._diagnostic import repair_interpolation
+        return repair_interpolation(self, validate, stage, review, context_review, repair_policy)
+
+    def repair_keyword(self, validate, stage):
+        """Check a single static call mismatch, then require independent host validation."""
+        from ._keyword_repair import repair_keyword
+        return repair_keyword(self, validate, stage)
+
+    def infer_return(self, validate, stage, *, examples, context_bytes=16384):
+        """Infer from trusted observations only. Never invoke a proposer."""
+        from .repair import repair_return
+        return repair_return(self, None, validate, stage, 0, examples, True,
+                             "adaptive", context_bytes, offline=True)
+
     def repair_return(self, propose, validate, stage, *, attempts=1, examples=(), mask_constant=False,
                       context_mode=None, context_bytes=16384, output_limit=16384):
         """Default to adaptive text. Use legacy for target-only text or a named plan mode."""

@@ -6,7 +6,7 @@ import math
 import re
 
 from ._derived import binary_derived, list_results, unary_derived
-from ._operations import binary_patterns, unary_patterns
+from ._operations import binary_patterns, numeric_unary, unary_patterns
 from ._relations import pair_relations, sequence_relations, tuple_relations
 from ._scales import integer_scales, proportional, quantized, ramp
 from ._transforms import (
@@ -240,7 +240,7 @@ def _rounded_scale(names, examples):
         yield f"round({factor!r} * {x}, {places})"
 
 
-def hypotheses(context, examples, *, allow_pair=False):
+def hypotheses(context, examples, *, allow_pair=False, offline=False):
     """Allow bounded scalar inputs and scalar or flat sequence observations."""
     if type(examples) not in (list, tuple) or len(examples) > 256:
         raise ValueError("expected at most 256 examples")
@@ -292,6 +292,8 @@ def hypotheses(context, examples, *, allow_pair=False):
         pairs = [(env[names[0]], y) for env, y in examples]
         yield from _single(names[0], pairs)
         yield from unary_patterns(names[0], pairs)
+        if offline:
+            yield from numeric_unary(names[0], pairs)
         yield from unary_derived(names[0], pairs)
     else:
         yield from binary_patterns(*names, examples)

@@ -30,13 +30,13 @@ measure full rewrite and in-memory graph costs before choosing random access.
 Risks include ambiguous imports, incomplete dynamic dispatch, parser availability,
 concurrent source changes, large graphs and stale snapshots. Full security,
 cross-platform and scale acceptance remains pending.
-## Using 2.4.0
+## Using 2.5.0
 
 Install the wheel in a fresh Python 3.10–3.13 environment. The base wheel needs no external packages. Analysis requires no network,
 model, GPU, database server or ToolCase installation.
 
 ```sh
-python -m pip install ./sabine_codescope-2.4.0-py3-none-any.whl
+python -m pip install ./sabine_codescope-2.5.0-py3-none-any.whl
 codescope index .
 codescope update .
 codescope symbols . --symbol analyze
@@ -231,10 +231,8 @@ and ToolCase in a separate integration environment and run
 `python benchmarks/toolcase_smoke.py` against the installed wheel. It tests
 the MCP allowlist, actual version, redacted analysis and a temporary baseline.
 New APIs are standalone. No adapter operation or permission was added.
-The original adapter at 71d771d requires 2.3.0.post21. The paired adapter
-branch codex/codescope-24-compat keeps this default and adds an explicit
-CODESCOPE_TEST_LANE=rc1 test for the 2.4.0rc1 distribution. No registration,
-permissions or plugin runtime code changed.
+Check the adapter's supported versions before installing. Older adapter
+packages may pin a previous version of CodeScope.
 
 ## Benchmark protocol and historical dev1 measurements
 
@@ -594,3 +592,259 @@ coverage into isolated temporary fixtures. It does not install dependencies.
 No final-task benchmark files are used. Synthetic and package studies
 measure retrieval only. Run package comparisons on a fixed environment,
 since local package versions and optional parsers affect results.
+
+## Offline repair validation
+
+The opt-in AgentTask methods use the existing validate and stage callbacks.
+Validation must run independent checks on the exact bytes in isolation and
+return the boolean True. The host must recheck the workspace under its write
+lock before committing. A structural match cannot prove runtime behavior.
+Neither method executes project code, writes files or makes model requests.
+
+- repair_keyword supports a unique top-level Python caller and directly named
+  targets in the same module or resolved through explicit from-imports.
+  It examines at most 128 keyword calls and eight referenced modules of at most
+  1 MB each. Decorated targets, dynamic dispatch and arbitrary keyword collectors
+  cannot establish a signature. A single misspelling or two consistent valid
+  forwarding examples can suggest a replacement. Scope-local evidence is
+  recomputed from source and never persisted. Ambiguity and contradictory
+  evidence block staging. Dynamic rebinding may escape static detection.
+  The validation receipt includes dependencies, impacted paths, recommended
+  tests and peer support. Recommendations are never reported as executed tests.
+  A variable in a different module does not obscure a unique callable on
+  this route. Ordinary edit review still requires an unambiguous symbol.
+  Explicit typing overload stubs can precede one concrete implementation.
+  Unpacking blocks correction inside the same call. A nested decorator belongs
+  to the enclosing function body. The caller's own decorators remain protected.
+- repair_diagnostic proposes one missing f-string prefix for an exception,
+  assertion or logging call. It looks for simple names and public attributes
+  with lexical evidence. It can follow a single-use message local through
+  an immediately preceding assignment or fully assigned branches. It can
+  repeat a direct length comparison on the same input under its guard.
+  It also recognizes version metadata on an explicitly imported module and
+  type-only list comprehensions over an already observed mapping traversal.
+  These exceptions do not permit arbitrary calls.
+
+  A guarded private registration field is blocked by default. In the narrow
+  case of a duplicate-registration error followed by storage and return of the
+  same argument, a trusted host may supply the keyword-only callback
+  `privacy_review(path, candidate_bytes, field_names)`. Use only after
+  checking redaction and runtime representations in isolation. Returning
+  exactly True permits independent validation, never unconditional staging.
+  Password, credential, secret, token, key, cookie and double-underscore
+  fields are excluded from this exception. No raw runtime values are read.
+
+  Direct single-literal calls to `super().__init__` in a constructor of
+  a module-level subclass of a supported built-in exception are also
+  eligible when the base and super are unshadowed.
+
+  When a message already reports the type of an argument rejected by
+  a negated isinstance check matching its annotation, the argument itself
+  is not interpolated as well. Plain diagnostics retain their normal checks.
+
+- `repair_interpolation(validate, stage, *, review)` opts into static
+  redaction and value proposals. It can recognize a zero-argument hex
+  conversion directly returned under a bytes guard, a loop basename with
+  a matching sibling extension and join consumer, and an indexed summary
+  cell matching the preceding table column and precision. No evaluation
+  occurs in CodeScope. The call requires independent
+  `review(path, candidate_bytes, kind)` and `validate(path, candidate_bytes,
+  receipt)` callbacks returning exactly True before staging. Review kinds
+  are diagnostic, redaction, bytes_hex, filename and numeric_cell.
+  Refuse untrusted data unless the host proves the relevant constraints,
+  including exact built-in types (subclasses can override methods), safe
+  basenames and path containment, trusted joins, bounded numeric indexing,
+  output redaction and absence of unexpected formatting side effects.
+  A structural match alone cannot establish those runtime guarantees.
+  Do not auto-approve these callbacks. Standard diagnostic-only calls
+  cannot activate these value proposals.
+
+  To opt into context-dependent names and paths, supply an additional
+  trusted `context_review(path, candidate_bytes, kind, restricted_fields)`.
+  CodeScope checks a related assignment, a matching call elsewhere, a
+  guarded path, a path consumer or a matching rename destination. The
+  possible additional kinds are `qualified_name`, `dotted_name`,
+  `companion_path` and `path_error`. Some proposals reuse `filename`.
+  The callback runs for all proposals in this mode, before regular review.
+  Require exactly True at each gate. An omitted callback disables these
+  new proposals. Existing private registration restrictions still apply.
+
+  For path suffixes the optional reviewer also receives proposals
+  supported by a direct return, related filenames, a path operation or
+  a consumer within the next eight statements of the same block.
+  Nested scopes cannot supply that consumer. Reassignments and deletion
+  interrupt tracking. An enumerated dictionary can supply a numeric
+  suffix input only when the same counter participates in its key.
+  Dotted labels may be corroborated by a sibling method or a caller
+  using both the label source and the derived value. These witnesses
+  identify candidates only. They do not prove that input is safe.
+
+  A generated local key used as a basename or a guarded path with a
+  potentially sensitive name requires explicit clearance of the listed
+  fields. Verify non-secret origin, safe path components, output disclosure,
+  filesystem permissions and containment, including symlinks. Reject
+  uncertain inputs. In particular, syntax cannot establish safety for
+  values later used for executable code, locks, telemetry, writes or moves.
+  Do not execute untrusted modules to review a proposal.
+
+  Optional keyword arguments for diagnostic repairs are fail-closed.
+  With `redact_sensitive=True`, a direct exception containing a single plain
+  string and a single sensitive placeholder can instead receive a static
+  `[redacted]` marker. Only a bound name or its zero-argument method with a
+  sensitive name component is eligible. No call or interpolation is added.
+  The host must accept the loss of dynamic detail and validate the entire
+  change. This is a separate outcome from exact interpolation recovery.
+  By default there is no redaction fallback.
+
+  An optional `site=(indexed_path, one_based_literal_line)` can disambiguate
+  a known failure location. Use an independently observed source location.
+  Never infer it from a reference patch during blind evaluation. Unmatched
+  locations and multiple candidates on that line are rejected. Validation
+  and staging receipts expose `diagnostic_line` and `redacted`.
+
+  For up to eight indexed functions with the same name, exactly one supported
+  diagnostic site must exist. The validator receives all inspected file names.
+  All source digests are rechecked before staging. Generic edit review remains
+  strict about duplicate names. No interpolation runs inside CodeScope.
+  Static scope evidence cannot guarantee runtime availability or privacy.
+  A host must check output redaction, side effects of properties and formatting,
+  intentional placeholders and translations before accepting a candidate.
+  Use an isolated copy and independent regression tests. Never run untrusted
+  diagnostics in the host process.
+- infer_return uses the existing bounded observation protocol for a single
+  return expression. It can try several hypotheses. Count each validation
+  separately from a first-attempt success. Reject contradictory observations
+  and keep test inputs independent from training observations.
+- plan.measure(count_tokens) accepts a trusted local tokenizer callback.
+  Compare identical tasks and tokenizers. RepairResponse.usage(response) reads
+  optional counters from an existing chat completion. Completion includes
+  reasoning. Absent reasoning data is unknown. A local count cannot establish
+  billed savings.
+
+For independent qualification freeze source, selection rules and datasets
+before opening the held-out projects. Report refusals, incorrect proposals
+and successful first attempts separately. Synthetic fault recovery is not a
+measurement of natural bug repair. Never feed holdout results into training.
+
+### Reviewed interpolation evidence
+
+Contextual proposals can use parallel calls, adjacent projected names,
+path consumers and locally bound membership keys. Numeric choices in
+escaped braces must match the rejecting guard. Scope checks do not prove
+runtime intent or type safety. Keep both review callbacks and independently
+validate the proposed bytes before staging. Never evaluate project code
+during selection or use task identities as evidence.
+
+Reviewed components may use a matching typed string parameter, a parallel
+formatted field, a paired mapping entry or an observed path consumer.
+An optional numeric cell requires an indexed peer with matching precision.
+Treat these as proposals only. Missing evidence, ambiguous edits, context
+review failure or an independent validation failure must stop staging.
+A locally generated hexadecimal metadata filename still requires explicit
+review of the restricted field. No permission is inferred from a parameter
+name, a digest alone or successful compilation.
+
+Reviewed name projections use local evidence such as a matching lookup,
+a companion formatted field, a loop binding or a path consumer. A tuple
+assigned in a completed try block can contribute bindings only if every
+exception handler exits. Nested expressions keep their own bindings.
+Truncated hexadecimal metadata filenames still require explicit restricted
+field review. A passing proposal is not permission to execute project code.
+
+Reviewed collection keys must belong to the comprehension that projects
+them. Imported uppercase names require an explicit earlier binding and
+a related use. A shadowing parameter, wildcard import or reassignment
+invalidates that evidence. Function defaults remain outside body-only
+review. Rejections and privacy redactions are not exact repairs.
+
+Reviewed interpolation can use capture-free binary match arms, repeated
+suffix checks, same-scope constant aliases and matched field projections.
+The review and validation callbacks remain mandatory. A second ambiguous
+site, a protected field or a change to a default argument is not authority
+to stage a broader edit.
+
+Reviewed interpolation can compare matching assignment structures across
+branches and generator projections with the same iteration and consumer.
+Escaped string choices must match the rejecting conditional chain in order.
+These checks provide evidence for a candidate. The host still needs to check
+the intended behavior, including whether the braces are literal.
+
+### Measuring reviewed repairs
+
+The offline learning policy ranks context. Evaluation mode keeps that policy
+frozen. Running a repair benchmark does not train a repair model or promote
+a rejected edit. Contextual interpolation uses local syntax, including
+guarded lookups and repeated path consumers. A positive membership test
+alone cannot authorize dispatch. Review the origin of the identifier, the
+registry and the permitted target before accepting any dynamic lookup.
+
+Compare each case against the same source and unchanged control. Report
+exact repairs, privacy redactions, ambiguous sites, unsupported proposals
+and validation failures separately. A persistent refusal is an outstanding
+case. Count a regression only when a previously successful case deteriorates.
+Do not train on held-out examples or use their expected output for selection.
+
+### Offline interpolation learner
+
+Use `sabine_codescope.repair_learning.RepairLearner` with a separate corpus of
+trusted correct Python modules. Before reading any inputs, reserve at least two
+validation projects. Use stable project identifiers across forks and revisions.
+Keep both training and validation projects separate from final evaluation.
+The host owns the trust decision and must exclude evaluation material and near
+duplicates. Hash checks reject duplicate modules and repeated statement trees
+within a session. They cannot establish an independent project lineage.
+
+```python
+from sabine_codescope.repair_learning import RepairLearner
+
+learner = RepairLearner(validation_projects=reserved_projects)
+for project, approved_python_bytes in development_corpus:
+    learner.observe(project, approved_python_bytes)
+policy = learner.freeze()
+result = task.repair_interpolation(
+    validate, stage, review=review, context_review=context_review,
+    repair_policy=policy,
+)
+```
+
+The learner masks the prefix of a single bare field with a dotted suffix,
+reparses the module and checks whether the same syntax family can recover
+the expression. Each family needs at least three distinct training statements
+from two projects and two validation statements from two other projects.
+An intact plain literal matching the same eligible family vetoes promotion.
+Only aggregate evidence survives in the policy. There is no source execution,
+network access, implicit training during evaluation or persistent state.
+Use a fresh learner for another cycle. Omit the policy to revert to ordinary
+reviewed interpolation. A policy cannot approve a proposal. Existing ambiguity,
+privacy, source freshness and independent host checks remain mandatory.
+
+Use only trusted bounded inputs. A session accepts at most 4096 unique modules
+of up to 512000 bytes each and 64 examples per module. Treat parsing failures
+as rejected input. Stop the run on budget errors. Do not feed candidate results
+back as ground truth. Report held-out accuracy separately from policy support.
+
+The learner cannot propose executable suffixes. When a policy is attached,
+an existing rule for such a return additionally requires a second, call-free
+path or formatted return with the same field and no recognized execution sink.
+The learner rejects scripts, dynamic loading, known destructive consumers and
+deferred formatting. These syntax checks cannot prove the behavior of arbitrary calls.
+
+For legacy executable returns, an earlier formatted sibling can remove a
+literal substring from the same locally text-backed field. This operation
+does not count as corroboration. A separate call-free projection remains
+mandatory. Calls on another receiver, file replacements and execution sinks
+still veto the edit. The learner still excludes executable suffixes.
+
+
+### Offline interpolation evaluation for 2.5.0
+
+The final independent comparison used 121 controlled mutations from 18
+projects. Each task identified a function and removed a Python f-string
+prefix. The reviewed pipeline restored 102 files byte for byte, declined
+18 changes and redacted one value. It proposed no edits on the 121 intact
+controls. The preceding development build had the same results.
+
+These tasks measure a single edit in a known location. They provide no
+estimate of autonomous bug discovery or repair accuracy on arbitrary
+projects. A safe refusal can be the correct outcome. Keep independent
+review enabled and run the affected tests before applying any proposal.
