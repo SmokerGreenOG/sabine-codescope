@@ -1,5 +1,20 @@
 # Sabine CodeScope
 
+Locate a function and check its definition against the source.
+
+**First run** · Python 3.10+ and a writable private sibling directory for the index. From the source checkout in an activated environment run `python -m pip install .`. Then use the commands below in the [sample shop](https://github.com/SmokerGreenOG/SmokerGreenOG/blob/main/docs/WALKTHROUGH.md) or a fresh copy of a project you trust. PowerShell and POSIX shells use the same commands.
+
+```sh
+codescope index . --cache-dir ../idx
+codescope symbols . --symbol total --cache-dir ../idx
+```
+
+The shop returns `"file":"prices.py","name":"total"` on line 1. Check the function body before editing callers. Only indexed files are covered.
+
+Keep local reports and caches private. To report a problem, include your OS, tool version and a sanitized reproducer. Run the linked example after changing the integration. See [LICENSE](LICENSE) for terms.
+
+[Choose a tool](https://github.com/SmokerGreenOG/SmokerGreenOG/blob/main/docs/ECOSYSTEM.md) · [Run the four-file example](https://github.com/SmokerGreenOG/SmokerGreenOG/blob/main/docs/WALKTHROUGH.md)
+
 <p align="center">
   <img src="https://raw.githubusercontent.com/SmokerGreenOG/sabine-codescope/356adda9740d8381b1a000b4a2716351b5e9da54/logo.png" alt="Sabine CodeScope" width="500">
   <br><em>Logo by SmokerGreenOG</em>
